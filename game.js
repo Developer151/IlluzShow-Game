@@ -181,43 +181,6 @@
         // Верстка как в пульте: ряд кнопок над строкой ввода. Пока две команды: stats и achieve.
         function showPurgatoryCmdBar() {
             if (document.getElementById('purgatory-cmd-bar')) return;
-        
-            // Стили вшиты сюда (как в пульте), чтобы панель не зависела от style.css и его кэша
-            if (!document.getElementById('purgatory-cmd-bar-style')) {
-                const st = document.createElement('style');
-                st.id = 'purgatory-cmd-bar-style';
-                st.textContent = `
-                    #purgatory-cmd-bar {
-                        display: flex;
-                        flex-wrap: wrap;
-                        gap: 5px;
-                        padding: 8px;
-                        background: rgba(20, 21, 46, 0.95);
-                        border-top: 1px dashed #63e6be;
-                        margin-top: auto;
-                    }
-                    #purgatory-cmd-bar button {
-                        background: #1a1a1a;
-                        border: 1px solid #444;
-                        color: #ccc;
-                        padding: 10px 15px;
-                        cursor: pointer;
-                        border-radius: 4px;
-                        font-family: inherit;
-                        font-size: 14px;
-                    }
-                    #purgatory-cmd-bar button:hover {
-                        border-color: #63e6be;
-                        color: #63e6be;
-                    }
-                    @media (max-width: 600px) {
-                        #purgatory-cmd-bar { padding: 6px; }
-                        #purgatory-cmd-bar button { padding: 8px 12px; }
-                    }
-                `;
-                document.head.appendChild(st);
-            }
-        
             const bar = document.createElement('div');
             bar.id = 'purgatory-cmd-bar';
             ['stats', 'achieve'].forEach(cmd => {
@@ -321,23 +284,21 @@
                 div.className = className;
                 output.appendChild(div);
 
-                let i = 0;
-                const finish = () => {
-                    if (typingTimeout) { clearTimeout(typingTimeout); typingTimeout = null; }
-                    div.textContent = text;
-                    if (typingFinish === finish) typingFinish = null;
-                    resolve();
-                };
-                typingFinish = finish;
+                // Количество напечатанных символов считаем по прошедшему времени, поэтому
+                // скорость печати не зависит от того, как часто браузер будит таймер на фоне.
+                const start = performance.now();
+                let shown = 0;
                 function type() {
-                    if (document.hidden) { finish(); return; }
-                    if (i < text.length) {
-                        div.textContent += text.charAt(i);
-                        i++;
+                    const target = Math.min(text.length, Math.floor((performance.now() - start) / delay) + 1);
+                    if (target > shown) {
+                        shown = target;
+                        div.textContent = text.slice(0, shown);
                         output.scrollTop = output.scrollHeight;
-                        typingTimeout = setTimeout(type, delay);
+                    }
+                    if (shown < text.length) {
+                        typingTimeout = bgTimeout(type, delay);
                     } else {
-                        if (typingFinish === finish) typingFinish = null;
+                        typingTimeout = null;
                         resolve();
                     }
                 }
@@ -347,7 +308,7 @@
 
         function stopTyping() {
             if (typingTimeout) {
-                clearTimeout(typingTimeout);
+                bgClear(typingTimeout);
                 typingTimeout = null;
             }
         }
@@ -937,13 +898,21 @@
                     }
                 }
             };
-            purgatoryTimer.intervalId = setInterval(tick, 1000);
+            // Тик раз в секунду через таймер Worker (в фоне основной setInterval замедляется)
+            const scheduleTick = () => {
+                purgatoryTimer.intervalId = bgTimeout(() => {
+                    if (!purgatoryTimer.intervalId) return;
+                    tick();
+                    if (purgatoryTimer.intervalId) scheduleTick();
+                }, 1000);
+            };
+            scheduleTick();
             purgatoryTimer.tick = tick;
         }
 
         function stopPurgatoryTimer() {
             if (purgatoryTimer.intervalId) {
-                clearInterval(purgatoryTimer.intervalId);
+                bgClear(purgatoryTimer.intervalId);
                 purgatoryTimer.intervalId = null;
             }
             const el = document.getElementById('purgatory-timer');
@@ -1279,7 +1248,7 @@
                 const start = performance.now();
                 function step(now) {
                     let p = (now - start) / duration;
-                    if (p > 1 || document.hidden) p = 1;
+                    if (p > 1) p = 1;
                     const c = lerpColor(fromColor, toColor, p);
                     // квантование "пикселей": ступенчатая смена (эффект пикселизации по времени)
                     ov.style.background = c;
@@ -1315,7 +1284,7 @@
                 const start = performance.now();
                 function step(now) {
                     let p = (now - start) / duration;
-                    if (p > 1 || document.hidden) p = 1;
+                    if (p > 1) p = 1;
                     ov.style.opacity = String(p);
                     if (p < 1) nextFrame(step);
                     else resolve();
@@ -1413,7 +1382,7 @@
                             : `rgba(255, 70, 30, ${(0.35 + Math.random() * 0.4).toFixed(2)})`;
                     });
                 }
-                if (now - start < durationMs && !document.hidden) {
+                if (now - start < durationMs) {
                     nextFrame(tick);
                 } else {
                     ringSpans.forEach(span => {
@@ -1463,42 +1432,94 @@
         }
 
         // ==================== РАБОТА В ФОНОВОЙ ВКЛАДКЕ ====================
-        // Браузер замораживает requestAnimationFrame и сильно тормозит setTimeout в скрытой
-        // вкладке, поэтому игра не ждёт: при уходе с вкладки все ожидания завершаются сразу,
-        // а новые паузы, пока вкладка скрыта, пропускаются.
-        const pendingSleeps = new Set();
-        let typingFinish = null;
+        // Скрытая вкладка: requestAnimationFrame полностью замораживается, а setTimeout в основном
+        // потоке замедляется (до одного срабатывания в секунду и реже). Поэтому все паузы, печать и
+        // анимации сцен считают время через таймеры Web Worker — они не замедляются, и кат-сцены
+        // идут с обычной скоростью даже на фоне. Если Worker недоступен — обычный setTimeout.
+        const BgTimer = (() => {
+            const pending = new Map();   // id -> { cb, ms, at, fallbackId }
+            let worker = null, ready = false, seq = 0;
+
+            function viaTimeout(id) {
+                const e = pending.get(id);
+                if (!e) return;
+                const left = Math.max(0, e.ms - (performance.now() - e.at));
+                e.fallbackId = setTimeout(() => fire(id), left);
+            }
+            function fire(id) {
+                const e = pending.get(id);
+                if (!e) return;
+                pending.delete(id);
+                e.cb();
+            }
+            function fallbackAll() {
+                ready = false;
+                pending.forEach((e, id) => { if (e.fallbackId == null) viaTimeout(id); });
+            }
+
+            try {
+                const src = 'self.onmessage=function(e){var d=e.data;' +
+                    'if(d.t==="set"){setTimeout(function(){self.postMessage({id:d.id});},d.ms);}};' +
+                    'self.postMessage({ready:true});';
+                const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+                worker = new Worker(url);
+                worker.onmessage = (ev) => {
+                    if (ev.data && ev.data.ready) { ready = true; return; }
+                    if (ev.data && ev.data.id != null) fire(ev.data.id);
+                };
+                worker.onerror = () => { worker = null; fallbackAll(); };
+            } catch (err) { worker = null; }
+
+            return {
+                // Возвращает объект-handle (всегда «истинный»), его принимает clear()
+                set(cb, ms) {
+                    const id = ++seq;
+                    const e = { cb, ms: Math.max(0, ms || 0), at: performance.now(), fallbackId: null };
+                    pending.set(id, e);
+                    if (worker && ready) worker.postMessage({ t: 'set', id, ms: e.ms });
+                    else viaTimeout(id);
+                    return { id };
+                },
+                clear(handle) {
+                    if (!handle) return;
+                    const e = pending.get(handle.id);
+                    if (e && e.fallbackId != null) clearTimeout(e.fallbackId);
+                    pending.delete(handle.id);
+                }
+            };
+        })();
+
+        const bgTimeout = (cb, ms) => BgTimer.set(cb, ms);
+        const bgClear = (h) => BgTimer.clear(h);
 
         function sleep(ms) {
             return new Promise(resolve => {
-                if (document.hidden || !(ms > 0)) { resolve(); return; }
-                const entry = { resolve, id: null };
-                entry.id = setTimeout(() => { pendingSleeps.delete(entry); resolve(); }, ms);
-                pendingSleeps.add(entry);
+                if (!(ms > 0)) { resolve(); return; }
+                bgTimeout(resolve, ms);
             });
         }
 
-        function flushBackgroundWaits() {
-            if (typingFinish) typingFinish();
-            const list = Array.from(pendingSleeps);
-            pendingSleeps.clear();
-            list.forEach(e => { clearTimeout(e.id); e.resolve(); });
-        }
-
+        // При возврате на вкладку сразу пересчитать таймер Чистилища (он считает по реальным часам)
         document.addEventListener('visibilitychange', () => {
-            if (document.hidden) {
-                flushBackgroundWaits();
-            } else if (typeof purgatoryTimer !== 'undefined' && purgatoryTimer.intervalId && purgatoryTimer.tick) {
-                purgatoryTimer.tick();   // при возврате сразу пересчитать таймер Чистилища
+            if (!document.hidden && typeof purgatoryTimer !== 'undefined'
+                && purgatoryTimer.intervalId && purgatoryTimer.tick) {
+                purgatoryTimer.tick();
             }
         });
 
-        // Кадр анимации, который не зависает в скрытой вкладке (запасной путь через таймер)
+        // Кадр анимации: на видимой вкладке — requestAnimationFrame, а если вкладка скрыта и rAF
+        // заморожен, кадр приходит от таймера Worker (~20 раз в секунду). Анимации считаются по
+        // реальному времени, поэтому длительность одинакова и на фоне, и на экране.
         function nextFrame(cb) {
-            let done = false;
-            const run = () => { if (done) return; done = true; cb(performance.now()); };
+            let done = false, t = null;
+            const run = () => {
+                if (done) return;
+                done = true;
+                if (t) bgClear(t);
+                cb(performance.now());
+            };
             requestAnimationFrame(run);
-            setTimeout(run, 250);
+            t = bgTimeout(run, document.hidden ? 50 : 250);
         }
 
         // ==================== ОБРАБОТКА КОМАНД ====================
@@ -1791,22 +1812,21 @@
                     // Спокойный режим: около 40 FPS
                     if (now - lastDraw >= 1000 / calmFps) {
                         lastDraw = now;
-                        drawCalm();
+                        if (!document.hidden) drawCalm();
                     }
                 } else {
                     // Обычный режим: редкая перерисовка — мерцание, а не анимация 60fps
                     if (now - lastDraw > currentInterval(now)) {
                         lastDraw = now;
-                        draw();
+                        if (!document.hidden) draw();   // скрытую вкладку не рисуем: экономим CPU, время идёт дальше
                     }
                 }
-                raf = requestAnimationFrame(loop);   // цикл продолжается в ОБОИХ режимах
+                nextFrame(loop);   // цикл продолжается в ОБОИХ режимах, в том числе на фоне
             }
-            raf = requestAnimationFrame(loop);
+            nextFrame(loop);
 
             return function stop() {
                 running = false;
-                if (raf) cancelAnimationFrame(raf);
                 window.removeEventListener('resize', resize);
             };
         }
