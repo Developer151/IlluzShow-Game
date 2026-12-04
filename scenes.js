@@ -122,6 +122,7 @@
             gameState.in_purgatory = false;
             gameState.age = 0;
             gameState.postLimitActions = 0;
+            gameState.partyMoments = [];   // «лучшие моменты» считаются заново для каждой партии
 
             const oldAwareness = gameState.stats.awareness || 0;
             const oldViolations = gameState.stats.violations || 0;
@@ -141,8 +142,7 @@
 
             printSlow(`${familyDisplay(family)}, ${year}, ${countryName(country)}`, 30, 'color-cyan');
             printSlow(`Локация: (${gameState.settlement_type})`, 30, 'color-cyan');
-            print(`Партия: #${gameState.party_count} | Аватар: ${gameState.avatar_name} | Возраст: ${formatAge(gameState.age)} | Смертей: ${gameState.death_count}`, 'color-cyan');
-            print(`Осознанность: ${gameState.stats.awareness} | Нарушения: ${gameState.stats.violations}`, 'color-cyan');
+            print(`Партия: #${gameState.party_count} | Аватар: ${gameState.avatar_name} | Возраст: ${formatAge(gameState.age)} | Смертей: ${gameState.death_count}`, 'color-cyan');            print(`Осознанность: ${gameState.stats.awareness} | Нарушения: ${gameState.stats.violations}`, 'color-cyan');
             print('');
 
             // Спрайт света в конце туннеля
@@ -164,16 +164,26 @@
                 print('Несчастный случай оборвал вашу жизнь. Иногда судьба просто не на вашей стороне.', 'color-red');
                 print('');
                 
-                const newAch = checkAchievements();
-                if (newAch.length) {
-                    newAch.forEach(ach => print(`🏆 ${ach.name} — ${ach.desc}`, 'color-magenta color-bold'));
-                }
+                announceAchievements();
                 
                 await sleep(2000);
                 await purgatory();
                 return true; // Игрок умер
             }
             return false; // Игрок выжил
+        }
+
+        // Один шаг времени для любого действия (explore / work / sleep).
+        // До предела возраст растёт на шаг этапа и упирается в 76,5;
+        // после предела каждый шаг даёт полгода (избыточные годы). Возвращает возраст ДО шага.
+        function advanceAge() {
+            const before = gameState.age;
+            if (before >= AGE_LIMIT) {
+                gameState.age = before + 0.5;
+            } else {
+                gameState.age = Math.min(AGE_LIMIT, before + getAgeStep(before));
+            }
+            return before;
         }
 
         async function explore() {
@@ -183,10 +193,6 @@
                 return;
             }
         
-            if (gameState.age >= 76.5) {
-                return ageLimitDeath();
-            }
-
             if (gameState.fatigueCount >= 2) {
                 if (Math.random() < 0.5) {
                     print('Ваш аватар устал, поспите', 'color-red');
@@ -228,15 +234,8 @@
                 print('Ты сделал тёмный выбор.', 'color-red');
             }
         
-            const ageBefore = gameState.age;
-            const ageStep = getAgeStep(gameState.age);
-            
-            // Убираем жесткий Math.min, чтобы возраст мог расти дальше 76.5
-            if (gameState.age >= 76.5) {
-                gameState.age += 0.5; // После предела каждый шаг дает полгода
-            } else {
-                gameState.age = Math.min(76.5, gameState.age + ageStep);
-            }
+            const ageBefore = advanceAge();
+            recordPartyMoment(ageBefore, event, selected);
             
             gameState.history.push(
                 `Возраст ${formatAge(ageBefore)}–${formatAge(gameState.age)}: ${event.name} в ${gameState.location}`
@@ -269,9 +268,6 @@
                 return;
             }
 
-            checkAgeMilestones();
-
-            //cls();
             header(' РАБОТА ');
 
             print('Ты погружаешься в труд...', 'color-gray');
@@ -288,25 +284,31 @@
             };
 
             await applyEffects(gains);
-            const workAgeBefore = gameState.age;
-            if (gameState.age >= 76.5) {
-            gameState.age += 0.5; // После предела каждый шаг дает полгода
-        } else {
-            gameState.age = Math.min(76.5, gameState.age + ageStep);
-        }
-        
-        gameState.history.push(
-            `Возраст ${formatAge(ageBefore)}–${formatAge(gameState.age)}: ${event.name} в ${gameState.location}`
-        );
-        
-        // ... (тут код проверки ачивок)
-        showHUD();
-        print('');
+            print('');
 
-        const isRandomDead = await checkRandomDeath();
+            // Работа влияет на соотношение мрака и света так же, как исследование
+            updateDarknessLightByAction(gains);
+
+            if (gains.morality > 0) {
+                print('Ты поступил по совести.', 'color-green');
+            } else if (gains.morality < 0) {
+                print('Ты сделал тёмный выбор.', 'color-red');
+            }
+
+            // Работа тоже двигает время вперёд
+            const workAgeBefore = advanceAge();
+            gameState.history.push(
+                `Возраст ${formatAge(workAgeBefore)}–${formatAge(gameState.age)}: Работа в ${gameState.location}`
+            );
+
+            checkAgeMilestones();
+            showHUD();
+            print('');
+
+            const isRandomDead = await checkRandomDeath();
             if (isRandomDead) return;
-        // Если перешагнули 76.5, проверяем на случайную смерть
-        const isDead = await checkPostLimitDeath();
+            // Если перешагнули 76.5, проверяем на случайную смерть
+            const isDead = await checkPostLimitDeath();
             if (isDead) return;
         }
 
@@ -335,11 +337,11 @@
             print(dream, 'color-violet');
 
             gameState.stats.emotions = Math.min(15, gameState.stats.emotions + 1);
-            const sleepAgeBefore = gameState.age;
-            gameState.age = Math.min(76.5, gameState.age + getAgeStep(gameState.age));
+            const sleepAgeBefore = advanceAge();
             gameState.history.push(
                 `Возраст ${formatAge(sleepAgeBefore)}–${formatAge(gameState.age)}: Сон`
             );
+            checkAgeMilestones();   // если сон довёл до 16 лет — сообщение про help
             
             const isDead = await checkPostLimitDeath();
             if (isDead) return;
@@ -350,8 +352,6 @@
             // Обновляем соотношение мрака/света по действиям
             const sleepGains = { awareness: 1 };
             const shouldRebirthSleep = updateDarknessLightByAction(sleepGains);
-            const isRandomDead = await checkRandomDeath();
-                if (isRandomDead) return;
         }
 
         async function purgatory() {
@@ -373,14 +373,8 @@
             const diffMorality = gameState.stats.morality - gameState.start_stats.morality;
             const diffEmotions = gameState.stats.emotions - gameState.start_stats.emotions;
 
-            print(`Изменения за партию:`, 'color-yellow');
-            const signI = diffIntellect >= 0 ? '+' : '';
-            const signM = diffMorality >= 0 ? '+' : '';
-            const signE = diffEmotions >= 0 ? '+' : '';
-            printHTML(`  Интеллект: <span style="color:${diffIntellect >= 0 ? '#51cf66' : '#ff6b6b'}">${signI}${diffIntellect}</span>`);
-            printHTML(`  Мораль: <span style="color:${diffMorality >= 0 ? '#51cf66' : '#ff6b6b'}">${signM}${diffMorality}</span>`);
-            printHTML(`  Эмоции: <span style="color:${diffEmotions >= 0 ? '#51cf66' : '#ff6b6b'}">${signE}${diffEmotions}</span>`);
-            print('');
+            // Статистика с изменениями за партию слева от шкал
+            showStats(true);
 
             // Сводка мрака и света
             printDarknessLightSummary();
@@ -402,13 +396,20 @@
             print('');
 
             gameState.rebirth_count += 1;
+            checkAchievements();   // тихо: достижение за перерождения попадёт в список ниже
+
+            // Достижения за партию — после комментария по соотношению
+            await showPartyAchievements();
+
+            // Три лучших события партии (из вызовов explore)
+            await showBestMoments();
 
             print('');
             const mode1 = await requestMode();
             if (mode1 === 'exit') return;            // кат-сцена выхода уже отыграла
             return partyAssignment();
-            hideSprite();
-                }
+            
+            }
         
                 // ==================== СЦЕНА: РЕЖИМ ЗАПРОСА ПЕРЕД ПАРТИЕЙ ====================
         // Возвращает: 'continue' (игрок хочет играть) | 'exit' (запущен выход) | 'auto' (форс-назначение)
@@ -419,7 +420,10 @@
             let result = null;
 
             await aiSay('Запускаем новую партию или вы хотите что то запросить?');
+            await aiSay('Например, вы можете запросить повторно информацию о достижениях или статистике, нажав на кнопки перед собой');
+            await aiSay('Вы также можете сделать запрос на выход из иллюзорностей, для этого вам потребуется Оператор КЗ.');
             print('');
+            showPurgatoryCmdBar();   // кнопки stats / achieve над строкой ввода
 
             // Таймер: при авто-назначении завершаем режим с результатом 'auto'
             let autoFired = false;
@@ -449,6 +453,25 @@
                 print(`${gameState.consciousness_id}: ${ans.value}`, 'color-exit-input');
 
                 const raw = ans.value;
+
+                // 0) Команды Чистилища: stats и achieve
+                if (raw.trim().toLowerCase() === 'stats') {
+                    spamCount = 0;
+                    showStats(true);
+                    continue;
+                }
+                if (raw.trim().toLowerCase() === 'achieve') {
+                    spamCount = 0;
+                    header(' ДОСТИЖЕНИЯ ');
+                    const unlockedAll = Object.values(gameState.achievements || {}).filter(a => a.unlocked);
+                    if (!unlockedAll.length) {
+                        print('Нет открытых достижений', 'color-gray');
+                    } else {
+                        unlockedAll.forEach(a => print(`🏆 ${a.name} — ${a.desc}`, 'color-magenta color-bold'));
+                    }
+                    print('');
+                    continue;
+                }
 
                 // 1) Запрос на выход?
                 if (isExitRequest(raw)) {
@@ -484,6 +507,7 @@
             }
 
             stopPurgatoryTimer();
+            hidePurgatoryCmdBar();
             inputHint.textContent = 'Введите help и узнаете команды';
             isBusy = false;
 

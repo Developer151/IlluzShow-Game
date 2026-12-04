@@ -9,18 +9,45 @@
         function getAgeStage(age) {
             return AGE_STAGES[getAgeStageIndex(age)];
         }
-        
-        function formatAge(age) {
-            return Number.isInteger(age) ? String(age) : age.toFixed(1);
+
+        // Тип склонения по последним цифрам числа (КЭ):
+        // 1 -> "год" (21, 31...), 2-4 -> "года" (22-24...), остальное, включая 0, 10, 11-20, 25+ -> "лет"
+        function ageForm(n) {
+            const two = n % 100;
+            const last = n % 10;
+            if (two >= 11 && two <= 20) return 3;
+            if (last === 1) return 1;
+            if (last >= 2 && last <= 4) return 2;
+            return 3;
         }
-        
-        /*
-            Плавный переход:
-            последние 25% каждого этапа начинают подмешивать события следующего.
-            Пример:
-            возраст 8.75–10 — постепенно появляются события диапазона 10–15;
-            возраст 14–15 — события подросткового периода начинают появляться раньше.
-        */
+
+        const AGE_LIMIT = 76.5;
+
+        function formatAge(age) {
+            if (age === undefined || age === null || age < 0) return '—';
+
+            // Обычный возраст: "1 год", "3 года", "5 лет", "21 год", "22 года", "25 лет"
+            if (age < AGE_LIMIT) {
+                const n = Math.floor(age);
+                return `${n} ${['', 'год', 'года', 'лет'][ageForm(n)]}`;
+            }
+
+            // После 76,5: основной счётчик замирает на 76, дальше идёт "+N избыточный/ых год/года/лет".
+            // Склонение считается от самого избытка N, а не от общего возраста.
+            const excess = Math.floor(age) - 76;
+            const form = ageForm(excess);
+            const adj = form === 1 ? 'избыточный' : 'избыточных';
+            const noun = ['', 'год', 'года', 'лет'][form];
+            return `76+${excess} ${adj} ${noun}`;
+        }
+
+                /*
+                    Плавный переход:
+                    последние 25% каждого этапа начинают подмешивать события следующего.
+                    Пример:
+                    возраст 8.75–10 — постепенно появляются события диапазона 10–15;
+                    возраст 14–15 — события подросткового периода начинают появляться раньше.
+                */
         function getEventForAge(age) {
             const stageIndex = getAgeStageIndex(age);
             const currentStage = AGE_STAGES[stageIndex];
@@ -83,12 +110,7 @@
                     gameState.death_count += 1;
                     gameState.in_purgatory = true;
 
-                    const newAch = checkAchievements();
-                    if (newAch.length) {
-                        newAch.forEach(ach => {
-                            print(`🏆 Скрытое достижение: ${ach.name} — ${ach.desc}`, 'color-magenta color-bold');
-                        });
-                    }
+                    announceAchievements();
 
                     await sleep(2000);
                     await purgatory();
@@ -112,13 +134,106 @@
             print('Последние ощущения растворяются в тишине.', 'color-violet');
             print('');
         
-            const newAch = checkAchievements();
-            newAch.forEach(ach => {
-                print(`${ach.name} — ${ach.desc}`, 'color-magenta color-bold');
-            });
+            announceAchievements();
         
             await sleep(1800);
             return purgatory();
+        }
+
+        // ==================== ЛУЧШИЕ МОМЕНТЫ ПАРТИИ ====================
+        // «Ценность» выбора в explore: мораль и разум в плюс, нарушения в минус
+        function momentScore(effects) {
+            const e = effects || {};
+            return (e.morality || 0) * 2 + (e.intellect || 0) + (e.emotions || 0)
+                 + (e.awareness || 0) - (e.violations || 0) * 3;
+        }
+
+        function recordPartyMoment(age, event, choice) {
+            if (!Array.isArray(gameState.partyMoments)) gameState.partyMoments = [];
+            gameState.partyMoments.push({
+                age: age,
+                name: event.name,
+                choice: choice.text,
+                score: momentScore(choice.effects)
+            });
+        }
+
+        // Реплика ИИ КЗ + 3 лучших события партии (по порядку их наступления)
+        async function showBestMoments() {
+            await aiSay('В последней партии у вас были следующие лучшие моменты:');
+            const all = Array.isArray(gameState.partyMoments) ? gameState.partyMoments : [];
+            const best = all
+                .map((m, i) => ({ ...m, i }))
+                .sort((a, b) => (b.score - a.score) || (a.i - b.i))
+                .slice(0, 3)
+                .sort((a, b) => a.i - b.i);
+            if (!best.length) {
+                print('— пока нет —', 'color-gray');
+            } else {
+                best.forEach(m => {
+                    print(`◆ ${formatAge(m.age)} — ${m.name}: ${m.choice}`, 'color-cyan');
+                });
+            }
+            print('');
+        }
+
+        // ==================== ПАНЕЛЬ КОМАНД ЧИСТИЛИЩА ====================
+        // Верстка как в пульте: ряд кнопок над строкой ввода. Пока две команды: stats и achieve.
+        function showPurgatoryCmdBar() {
+            if (document.getElementById('purgatory-cmd-bar')) return;
+        
+            // Стили вшиты сюда (как в пульте), чтобы панель не зависела от style.css и его кэша
+            if (!document.getElementById('purgatory-cmd-bar-style')) {
+                const st = document.createElement('style');
+                st.id = 'purgatory-cmd-bar-style';
+                st.textContent = `
+                    #purgatory-cmd-bar {
+                        display: flex;
+                        flex-wrap: wrap;
+                        gap: 5px;
+                        padding: 8px;
+                        background: rgba(20, 21, 46, 0.95);
+                        border-top: 1px dashed #63e6be;
+                        margin-top: auto;
+                    }
+                    #purgatory-cmd-bar button {
+                        background: #1a1a1a;
+                        border: 1px solid #444;
+                        color: #ccc;
+                        padding: 10px 15px;
+                        cursor: pointer;
+                        border-radius: 4px;
+                        font-family: inherit;
+                        font-size: 14px;
+                    }
+                    #purgatory-cmd-bar button:hover {
+                        border-color: #63e6be;
+                        color: #63e6be;
+                    }
+                    @media (max-width: 600px) {
+                        #purgatory-cmd-bar { padding: 6px; }
+                        #purgatory-cmd-bar button { padding: 8px 12px; }
+                    }
+                `;
+                document.head.appendChild(st);
+            }
+        
+            const bar = document.createElement('div');
+            bar.id = 'purgatory-cmd-bar';
+            ['stats', 'achieve'].forEach(cmd => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.textContent = cmd;
+                b.onclick = () => { if (typeof injectExitInput === 'function') injectExitInput(cmd); };
+                bar.appendChild(b);
+            });
+            inputArea.parentNode.insertBefore(bar, inputArea);
+            output.scrollTop = output.scrollHeight;
+        }
+
+        function hidePurgatoryCmdBar() {
+            const bar = document.getElementById('purgatory-cmd-bar');
+            if (bar) bar.remove();
         }
 
         // ==================== СОСТОЯНИЕ ИГРЫ ====================
@@ -150,6 +265,7 @@
             in_purgatory: false,
             kz_verdict: "",
             history: [],
+            partyMoments: [],   // события explore за текущую партию (для «лучших моментов»)
             color_scheme: "",
             achievements: JSON.parse(JSON.stringify(DEFAULT_ACHIEVEMENTS)),
             postLimitActions: 0,
@@ -169,6 +285,7 @@
         const commandInput = document.getElementById('command-input');
         const inputHint = document.getElementById('input-hint');
         let aiSayColor = 'color-lime';   // цвет реплик ИИ (меняется на светло-синий в кат-сцене выхода)
+        let injectExitInput = null;     // позволяет кнопкам панели Чистилища подать команду как набранную
         let activeExitInputAbort = null; // функция прерывания текущего ввода режима запроса (для форса по таймеру)
         const spriteLayer = document.getElementById('sprite-layer');
         const spriteContent = document.getElementById('sprite-content');
@@ -205,13 +322,22 @@
                 output.appendChild(div);
 
                 let i = 0;
+                const finish = () => {
+                    if (typingTimeout) { clearTimeout(typingTimeout); typingTimeout = null; }
+                    div.textContent = text;
+                    if (typingFinish === finish) typingFinish = null;
+                    resolve();
+                };
+                typingFinish = finish;
                 function type() {
+                    if (document.hidden) { finish(); return; }
                     if (i < text.length) {
                         div.textContent += text.charAt(i);
                         i++;
                         output.scrollTop = output.scrollHeight;
                         typingTimeout = setTimeout(type, delay);
                     } else {
+                        if (typingFinish === finish) typingFinish = null;
                         resolve();
                     }
                 }
@@ -370,29 +496,49 @@
 
         function checkAchievements() {
             const unlocked = [];
+            const A = gameState.achievements;
+            const st = gameState.stats;
+            const unlock = (key) => {
+                A[key].unlocked = true;
+                A[key].party = gameState.party_count;   // в какую партию получено
+                unlocked.push(A[key]);
+            };
 
-            if (gameState.death_count >= 1 && !gameState.achievements["first_death"].unlocked) {
-                gameState.achievements["first_death"].unlocked = true;
-                unlocked.push(gameState.achievements["first_death"]);
-            }
-            if (gameState.stats.awareness >= 50 && !gameState.achievements["awareness_50"].unlocked) {
-                gameState.achievements["awareness_50"].unlocked = true;
-                unlocked.push(gameState.achievements["awareness_50"]);
-            }
-            if (gameState.stats.violations >= 10 && !gameState.achievements["violations_10"].unlocked) {
-                gameState.achievements["violations_10"].unlocked = true;
-                unlocked.push(gameState.achievements["violations_10"]);
-            }
-            if (gameState.stats.morality >= 30 && !gameState.achievements["moral_paragon"].unlocked) {
-                gameState.achievements["moral_paragon"].unlocked = true;
-                unlocked.push(gameState.achievements["moral_paragon"]);
-            }
-            if (gameState.rebirth_count >= 5 && !gameState.achievements["rebirth_5"].unlocked) {
-                gameState.achievements["rebirth_5"].unlocked = true;
-                unlocked.push(gameState.achievements["rebirth_5"]);
-            }
+            if (gameState.death_count >= 1 && !A["first_death"].unlocked) unlock("first_death");
+            if (st.awareness  >= 50 && !A["awareness_50"].unlocked)  unlock("awareness_50");
+            if (st.violations >= 10 && !A["violations_10"].unlocked) unlock("violations_10");
+            if (st.morality   >= 30 && !A["moral_paragon"].unlocked) unlock("moral_paragon");
+            if (gameState.rebirth_count >= 5 && !A["rebirth_5"].unlocked) unlock("rebirth_5");
 
             return unlocked;
+        }
+
+        // Проверяет и сразу выводит только что полученные достижения
+        function announceAchievements() {
+            const list = checkAchievements();
+            list.forEach(ach => {
+                print(`🏆 Получено достижение: ${ach.name} — ${ach.desc}`, 'color-magenta color-bold');
+            });
+            return list;
+        }
+
+        // Достижения, полученные за текущую партию (для Чистилища / режима запроса)
+        function getPartyAchievements() {
+            return Object.values(gameState.achievements || {})
+                .filter(a => a.unlocked && a.party === gameState.party_count);
+        }
+
+        // Вывод для Чистилища: реплика ИИ КЗ + список. Вызывать в режиме запроса
+        // ПОСЛЕ комментария по соотношению мрака и света.
+        async function showPartyAchievements() {
+            await aiSay('За эту партию вы получили следующие достижения:');
+            const list = getPartyAchievements();
+            if (!list.length) {
+                print('— нет —', 'color-gray');
+            } else {
+                list.forEach(a => print(`🏆 ${a.name} — ${a.desc}`, 'color-magenta color-bold'));
+            }
+            print('');
         }
 
         function saveGame() {
@@ -647,6 +793,7 @@
                     btnRow.remove();
                     commandInput.classList.remove('color-exit-input');
                     activeExitInputAbort = null;
+                    injectExitInput = null;
                 }
                 function onKey(e) {
                     if (e.key === 'Enter') {
@@ -660,6 +807,8 @@
                 btn.onclick = () => { cleanup(); resolve({ type: 'continue', value: '' }); };
                 // Таймер может форсировать назначение — тогда прерываем ожидание ввода
                 activeExitInputAbort = () => { cleanup(); resolve({ type: 'abort', value: '' }); };
+                // Кнопка панели команд = то же самое, что набрать команду и нажать Enter
+                injectExitInput = (value) => { cleanup(); resolve({ type: 'text', value }); };
 
                 commandInput.addEventListener('keydown', onKey);
                 commandInput.focus();
@@ -760,23 +909,24 @@
             // Изначально таймер скрыт
             el.style.display = 'none'; 
 
-            purgatoryTimer.intervalId = setInterval(() => {
-                purgatoryTimer.remaining--;
-                if (purgatoryTimer.remaining < 0) purgatoryTimer.remaining = 0;
+            // Считаем по реальным часам, а не по числу тиков: в фоновой вкладке setInterval замедляется
+            const endAt = Date.now() + purgatoryTimer.remaining * 1000;
+            let warned200 = false;
+            const tick = () => {
+                purgatoryTimer.remaining = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
 
                 // ФИШКА: Показываем таймер только когда осталось <= 200 секунд (3:20)
                 if (purgatoryTimer.remaining <= 200) {
                     el.style.display = 'block';
                     purgatoryTimer.warned3min = true;
                     el.textContent = `Время в Чистилище: ${fmtTime(purgatoryTimer.remaining)}`;
-                }
-                if (purgatoryTimer.remaining == 200) {
-                        purgatoryTimer.warned3min = true;
+                    if (!warned200) {
+                        warned200 = true;
                         aiSay('Извините! Время пребывания в Чистилище ограничено. Осталось 3 минуты и 20 секунд. Вы хотите продолжить игру или задать какой нибудь вопрос?');
+                    }
                 }
-                // За 20с до истечения (и пока > 10с) — автоматически назначаем иллюзорность
-                if (purgatoryTimer.remaining <= 20 && purgatoryTimer.remaining > 10
-                    && !purgatoryTimer.autoAssigned) {
+                // За 20с до истечения — автоматически назначаем иллюзорность
+                if (purgatoryTimer.remaining <= 20 && !purgatoryTimer.autoAssigned) {
                     purgatoryTimer.autoAssigned = true;
                     stopPurgatoryTimer();
                     if (typeof purgatoryTimer.onExpire === 'function') {
@@ -786,7 +936,9 @@
                         activeExitInputAbort();  // прерываем ожидание ввода игрока
                     }
                 }
-            }, 1000);
+            };
+            purgatoryTimer.intervalId = setInterval(tick, 1000);
+            purgatoryTimer.tick = tick;
         }
 
         function stopPurgatoryTimer() {
@@ -889,7 +1041,7 @@
             const lines = [
                 `<div class="hud-line color-cyan color-bold">■ Партия: #${gameState.party_count} ■</div>`,
                 `<div class="hud-line">${familyDisplay(family)}, ${year}, ${countryName(country)}</div>`,
-                `<div class="hud-line">Аватар: ${gameState.avatar_name} | Возраст: ${gameState.age} | Смертей: ${gameState.death_count}</div>`,
+                `<div class="hud-line">Аватар: ${gameState.avatar_name} | Возраст: ${formatAge(gameState.age)} | Смертей: ${gameState.death_count}</div>`,
                 `<div class="hud-line">Осознанность: ${gameState.stats.awareness} | Нарушения: ${gameState.stats.violations}</div>`,
             ];
             printHTML(`<div class="hud-header">${lines.join('')}</div>`);
@@ -909,7 +1061,7 @@
                 ['Старт:', `${familyDisplay(family)}, ${year}, ${countryName(country)}`],
                 ['Локация:', `${gameState.city} (${gameState.settlement_type})`],
                 ['Адрес:', gameState.location],
-                ['Возраст:', `${gameState.age} циклов`],
+                ['Возраст:', `${formatAge(gameState.age)}`],
                 ['Перерождения:', gameState.rebirth_count],
                 ['Смертей:', gameState.death_count],
             ];        
@@ -929,17 +1081,42 @@
             print('');
         }
 
-        function showStats() {
-            //cls();
+        // Чистое изменение стата за партию: плюсы и минусы суммируются,
+        // поэтому перевесивший минус показывается вместо плюса (и наоборот)
+        function statDelta(key) {
+            const st = gameState.start_stats;
+            if (!st || st[key] === undefined) return null;
+            return gameState.stats[key] - st[key];
+        }
+
+        function deltaCell(d) {
+            if (d === null || d === 0) return '<span class="color-gray">±0</span>';
+            return d > 0
+                ? `<span class="color-green">+${d}</span>`
+                : `<span class="color-red">−${Math.abs(d)}</span>`;
+        }
+
+        // withDelta = true — слева от шкал колонка изменений за партию (для Чистилища)
+        function showStats(withDelta = false) {
             header(' СТАТИСТИКА ');
 
             const s = gameState.stats;
-
-            printHTML(`Интеллект:   ${statBar(s.intellect, '#74c0fc')}`);
-            printHTML(`Мораль:      ${statBar(s.morality, '#51cf66')}`);
-            printHTML(`Эмоции:      ${statBar(s.emotions, '#fcc419')}`);
-            printHTML(`Осознанность:${statBar(s.awareness, '#cc5de8')}`);
-            printHTML(`Нарушения:   ${statBar(s.violations, '#ff6b6b')}`);
+            const statRows = [
+                ['intellect',  'Интеллект',    '#74c0fc'],
+                ['morality',   'Мораль',       '#51cf66'],
+                ['emotions',   'Эмоции',       '#fcc419'],
+                ['awareness',  'Осознанность', '#cc5de8'],
+                ['violations', 'Нарушения',    '#ff6b6b'],
+            ];
+            const tbody = statRows.map(([key, label, color]) => {
+                const val = s[key];
+                const total = 10;
+                const filled = Math.min(total, Math.floor(val / 5));
+                const bar = `<span style="color:${color}">${'█'.repeat(filled)}</span><span class="color-gray">${'░'.repeat(total - filled)}</span>`;
+                const dCell = withDelta ? `<td class="stats-delta">${deltaCell(statDelta(key))}</td>` : '';
+                return `<tr><th scope="row">${label}</th>${dCell}<td class="stats-bar">${bar}</td><td class="stats-val">${val}</td></tr>`;
+            }).join('');
+            printHTML(`<table class="stats-table"><tbody>${tbody}</tbody></table>`);
             divider();
             print(`Вектор: ${directionDisplay(gameState.party_direction)}`);
             print('');
@@ -995,7 +1172,6 @@
 
         function showHelp() {
             header(' СПРАВКА ');
-
             const commands = [
                 ['help', 'Эта справка'],
                 ['profile', 'Профиль персонажа'],
@@ -1003,43 +1179,43 @@
                 ['explore', 'Исследовать местность'],
                 ['sleep', 'Спать'],
                 ['inventory', 'Инвентарь'],
-                ['achieve', 'Достижения'],
                 ['info', 'Об игре и авторе'],
                 ['save', 'Сохранить игру'],
             ];
-
-            let isWorkHighlighted = false;
-
+            
             // Добавляем work только если возраст 16+
             if (gameState.age >= 16) {
+                let workLabel = 'work';
+                // Если нужно показать выделение
                 if (gameState.workHighlightActive) {
-                    isWorkHighlighted = true;
-                    gameState.workHighlightUses++;
-                    
-                    // Если это 3-й или более вывод help, убираем выделение
-                    if (gameState.workHighlightUses >= 3) {
-                        gameState.workHighlightActive = false;
-                    }
+                    // Мы не меняем саму метку здесь, мы добавим класс позже при рендере
+                    workLabel = 'work'; 
                 }
-                // Вставляем work после explore (на 5-ю позицию)
-                commands.splice(4, 0, ['work', 'Работать']);
+                // Вставляем work после explore (индекс 3, значит вставляем на 4-ю позицию)
+                commands.splice(4, 0, [workLabel, 'Работать']);
             }
-
+    
             let html = '<div class="help-grid">';
+            
             commands.forEach(([cmd, desc]) => {
                 // Проверяем, нужно ли выделить именно эту строку
-                let isHighlight = (cmd === 'work' && isWorkHighlighted);
+                // Выделяем только если активен флаг и это команда work
+                let isHighlight = (cmd === 'work' && gameState.workHighlightActive);
+                
                 let rowClass = isHighlight ? 'help-row highlighted-row' : 'help-row';
+                
+                // Плашка "Новое" только если выделено
                 let badgeHtml = isHighlight ? '<span class="new-badge">Новое</span>' : '';
                 
                 html += `<div class="${rowClass}">`;
-                html += `<span class="help-cmd" style="position: relative;">${cmd}${badgeHtml}</span>`;
+                
+                html += `<span class="help-cmd">${cmd}</span>`;
                 html += `<span class="help-arrow">→</span>`;
-                html += `<span class="help-desc">${desc}</span>`;
+                html += `<span class="help-desc">${desc}${badgeHtml}</span>`;
                 html += `</div>`;
             });
+            
             html += '</div>';
-        
             printHTML(html);
             print('');
         }
@@ -1103,15 +1279,15 @@
                 const start = performance.now();
                 function step(now) {
                     let p = (now - start) / duration;
-                    if (p > 1) p = 1;
+                    if (p > 1 || document.hidden) p = 1;
                     const c = lerpColor(fromColor, toColor, p);
                     // квантование "пикселей": ступенчатая смена (эффект пикселизации по времени)
                     ov.style.background = c;
                     document.body.style.background = c;
-                    if (p < 1) requestAnimationFrame(step);
+                    if (p < 1) nextFrame(step);
                     else resolve();
                 }
-                requestAnimationFrame(step);
+                nextFrame(step);
             });
         }
 
@@ -1139,12 +1315,12 @@
                 const start = performance.now();
                 function step(now) {
                     let p = (now - start) / duration;
-                    if (p > 1) p = 1;
+                    if (p > 1 || document.hidden) p = 1;
                     ov.style.opacity = String(p);
-                    if (p < 1) requestAnimationFrame(step);
+                    if (p < 1) nextFrame(step);
                     else resolve();
                 }
-                requestAnimationFrame(step);
+                nextFrame(step);
             });
         }
 
@@ -1237,8 +1413,8 @@
                             : `rgba(255, 70, 30, ${(0.35 + Math.random() * 0.4).toFixed(2)})`;
                     });
                 }
-                if (now - start < durationMs) {
-                    raf2 = requestAnimationFrame(tick);
+                if (now - start < durationMs && !document.hidden) {
+                    nextFrame(tick);
                 } else {
                     ringSpans.forEach(span => {
                         span.textContent = Math.random() < 0.5 ? '1' : '0';
@@ -1247,7 +1423,7 @@
                     resolve();
                 }
             }
-            raf2 = requestAnimationFrame(tick);
+            nextFrame(tick);
         });
     
         output.scrollTop = output.scrollHeight;
@@ -1273,18 +1449,56 @@
                     canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
         
                     stopNoise = startMatrixNoise(canvas, {
-                        baseInterval: 260,   // медленно, тягучее мерцание
-                        brightChance: 0.02,
-                        marginChance: 0.55
+                        calmFps: 40,
+                        calmFlickerChance: 0.05,
+                        brightChance: 0.012,
+                        bgColor: '#05030b',
+                        dimColor: (a) => `rgba(125, 125, 155, ${a})`,
+                        brightColor: 'rgba(220, 220, 240, 0.75)'
                     });
                 })();
         
                 resolve();
+            })
+        }
+
+        // ==================== РАБОТА В ФОНОВОЙ ВКЛАДКЕ ====================
+        // Браузер замораживает requestAnimationFrame и сильно тормозит setTimeout в скрытой
+        // вкладке, поэтому игра не ждёт: при уходе с вкладки все ожидания завершаются сразу,
+        // а новые паузы, пока вкладка скрыта, пропускаются.
+        const pendingSleeps = new Set();
+        let typingFinish = null;
+
+        function sleep(ms) {
+            return new Promise(resolve => {
+                if (document.hidden || !(ms > 0)) { resolve(); return; }
+                const entry = { resolve, id: null };
+                entry.id = setTimeout(() => { pendingSleeps.delete(entry); resolve(); }, ms);
+                pendingSleeps.add(entry);
             });
         }
 
-        function sleep(ms) {
-            return new Promise(resolve => setTimeout(resolve, ms));
+        function flushBackgroundWaits() {
+            if (typingFinish) typingFinish();
+            const list = Array.from(pendingSleeps);
+            pendingSleeps.clear();
+            list.forEach(e => { clearTimeout(e.id); e.resolve(); });
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                flushBackgroundWaits();
+            } else if (typeof purgatoryTimer !== 'undefined' && purgatoryTimer.intervalId && purgatoryTimer.tick) {
+                purgatoryTimer.tick();   // при возврате сразу пересчитать таймер Чистилища
+            }
+        });
+
+        // Кадр анимации, который не зависает в скрытой вкладке (запасной путь через таймер)
+        function nextFrame(cb) {
+            let done = false;
+            const run = () => { if (done) return; done = true; cb(performance.now()); };
+            requestAnimationFrame(run);
+            setTimeout(run, 250);
         }
 
         // ==================== ОБРАБОТКА КОМАНД ====================
@@ -1355,7 +1569,12 @@
                         showInventory();
                         break;
                     case 'achieve':
-                        showAchievements();
+                        if (gameState.in_purgatory) {
+                            showAchievements();
+                        } else {
+                            print('Достижения можно посмотреть только в Чистилище.', 'color-gray');
+                            await sleep(1000);
+                        }
                         break;
                     case 'save':
                         saveGame();
@@ -1368,6 +1587,7 @@
                         print('Неизвестная команда. Введи help для справки.', 'color-red');
                         await sleep(1000);
                 }
+                if (gameState.alive && !gameState.in_purgatory) announceAchievements();
             } finally {
                 isBusy = false;
                 commandInput.value = '';
@@ -1390,14 +1610,17 @@
                 brightColor = 'rgba(225, 225, 240, 0.85)',
                 brightChance = 0.035,
                 marginChance = 0.34,
-                baseInterval = 90,   // мс между перерисовками на старте
-                rampMultiplier = 1,  // во сколько раз ускоряется мерцание к концу разгона
-                rampMs = 0,          // за сколько мс достигается rampMultiplier (0 = без разгона)
-                transparentBg = false, // true — не заливать фон (цифры поверх страницы)
-                spreadMs = 0,        // >0 — цифры расползаются от центра за spreadMs мс
-                sprayMs = 0,         // >0 — точечное распыление по всему экрану (аэрограф) за sprayMs мс
-                sprayBgColor = null  // цвет, которым распылитель "закрашивает" уже прогруженные клетки
+                baseInterval = 90,
+                rampMultiplier = 1,
+                rampMs = 0,
+                transparentBg = false,
+                spreadMs = 0,
+                sprayMs = 0,
+                sprayBgColor = null,
+                calmFps = 0,              // если > 0 — плавное спокойное мерцание в 40 FPS
+                calmFlickerChance = 0.06  // какая доля символов слегка меняется каждый кадр
             } = options;
+
 
             const ctx = canvas.getContext('2d');
             let running = true;
@@ -1494,6 +1717,65 @@
                 }
             }
 
+            // === СПОКОЙНЫЙ РЕЖИМ (calmFps > 0) ===
+            // Сетка символов хранится между кадрами, каждый кадр меняется лишь малая доля клеток —
+            // остальное неподвижно, поэтому мерцание спокойное, а перерисовка дешёвая.
+            let calmGrid = null, calmCols = 0, calmRows = 0, calmDpr = 1;
+
+            function calmCellStyle() {
+                const bright = Math.random() < brightChance;
+                return {
+                    ch: chars[(Math.random() * chars.length) | 0],
+                    color: bright ? brightColor : dimColor(0.10 + Math.random() * 0.18)
+                };
+            }
+
+            function drawCalm() {
+                const dpr = window.devicePixelRatio || 1;
+                const fontSize = 14 * dpr;
+                const cellW = fontSize * 0.62;
+                const cellH = fontSize * 1.15;
+                const cols = Math.ceil(canvas.width / cellW);
+                const rows = Math.ceil(canvas.height / cellH);
+
+                ctx.font = `${fontSize}px 'Arial', monospace`;
+                ctx.textBaseline = 'top';
+
+                // первый кадр или смена размера: фон + полная сетка
+                if (!calmGrid || calmCols !== cols || calmRows !== rows || calmDpr !== dpr) {
+                    calmCols = cols; calmRows = rows; calmDpr = dpr;
+                    calmGrid = new Array(cols * rows);
+                    ctx.fillStyle = bgColor;
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    for (let r = 0; r < rows; r++) {
+                        for (let c = 0; c < cols; c++) {
+                            // немного воздуха, чтобы фон не был сплошной кашей
+                            if (Math.random() < 0.22) { calmGrid[r * cols + c] = null; continue; }
+                            const cell = calmCellStyle();
+                            calmGrid[r * cols + c] = cell;
+                            ctx.fillStyle = cell.color;
+                            ctx.fillText(cell.ch, c * cellW, r * cellH);
+                        }
+                    }
+                    return;
+                }
+
+                // дальше — меняем только малую долю клеток
+                const n = calmGrid.length;
+                const changes = Math.max(1, Math.round(n * calmFlickerChance));
+                for (let k = 0; k < changes; k++) {
+                    const i = (Math.random() * n) | 0;
+                    const c = i % cols, r = (i / cols) | 0;
+                    ctx.fillStyle = bgColor;
+                    ctx.fillRect(c * cellW, r * cellH, cellW + 1, cellH + 1);
+                    if (Math.random() < 0.15) { calmGrid[i] = null; continue; }   // клетка «дышит»: гаснет...
+                    const cell = calmCellStyle();                                  // ...или меняет символ
+                    calmGrid[i] = cell;
+                    ctx.fillStyle = cell.color;
+                    ctx.fillText(cell.ch, c * cellW, r * cellH);
+                }
+            }
+
             function currentInterval(now) {
                 if (!rampMs || rampMultiplier <= 1) return baseInterval;
                 let p = (now - startT) / rampMs;
@@ -1504,11 +1786,21 @@
 
             function loop(now) {
                 if (!running) return;
-                if (now - lastDraw > currentInterval(now)) { // редкая перерисовка — мерцание, а не анимация 60fps
-                    lastDraw = now;
-                    draw();
+
+                if (calmFps > 0) {
+                    // Спокойный режим: около 40 FPS
+                    if (now - lastDraw >= 1000 / calmFps) {
+                        lastDraw = now;
+                        drawCalm();
+                    }
+                } else {
+                    // Обычный режим: редкая перерисовка — мерцание, а не анимация 60fps
+                    if (now - lastDraw > currentInterval(now)) {
+                        lastDraw = now;
+                        draw();
+                    }
                 }
-                raf = requestAnimationFrame(loop);
+                raf = requestAnimationFrame(loop);   // цикл продолжается в ОБОИХ режимах
             }
             raf = requestAnimationFrame(loop);
 
@@ -1666,7 +1958,7 @@
                 //cls();
                 print(`💾 Найдено сохранение: ${gameState.consciousness_id}`, 'color-green');
 
-                const idx = await choiceInput('Что делаем?', ['Продолжить', 'Новая игра', 'Удалить сохранение']);
+                const idx = await choiceInput('Что делаем?', ['Продолжить', 'Новая игра']);
 
                 if (idx === 1) {
                     deleteSave();
@@ -1678,20 +1970,7 @@
                         awareness: 0, violations: 0 }, start_stats: {}, inventory: [], visited_countries: new Set(), visited_cities: new Set(),
                         visited_locations: new Set(), rebirth_count: 0, death_count: 0, age: 0, alive: true,
                         in_purgatory: false, fatigueCount: 0, workUnlockedNotificationShown: false, 
-                        workHighlightActive: false,workHighlightUses: 0, kz_verdict: "", history: [], color_scheme: "", 
-                        achievements: JSON.parse(JSON.stringify(DEFAULT_ACHIEVEMENTS))
-                    };
-                } else if (idx === 2) {
-                    deleteSave();
-                    gameState = {
-                        consciousness_id: "", is_engineer: false, avatar_name: "", country: "",
-                        city: "", location: "", settlement_type: "", party_number: 0, party_count: 0,
-                        scenario: ["", "", ""], darkness: 50, light: 50, illusion_level: 5000,
-                        party_direction: "neutral", stats: { intellect: 10, morality: 10, emotions: 10, awareness: 0, 
-                        violations: 0 }, start_stats: {}, inventory: [], visited_countries: new Set(), visited_cities: new Set(),
-                        visited_locations: new Set(), rebirth_count: 0, death_count: 0, age: 0, alive: true,
-                        in_purgatory: false, kz_verdict: "", history: [], color_scheme: "", fatigueCount: 0, 
-                        workUnlockedNotificationShown: false, workHighlightActive: false, workHighlightUses: 0,
+                        workHighlightActive: false,workHighlightUses: 0, kz_verdict: "", history: [], partyMoments: [], color_scheme: "", 
                         achievements: JSON.parse(JSON.stringify(DEFAULT_ACHIEVEMENTS))
                     };
                 } else if (idx === null) {
@@ -1724,7 +2003,6 @@
                 commandInput.focus();
             }
             }
-
 
         // Запуск при загрузке страницы
         window.onload = async () => {

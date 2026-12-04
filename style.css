@@ -163,27 +163,59 @@
             border-color: #0f0;
         }
 
+        /* Профиль: одна общая сетка — колонка меток подстраивается под самую длинную метку,
+           но не шире 45%, длинные слова переносятся, а не наезжают на значения */
         .info-grid {
-            display: flex;
-            flex-direction: column;
-            margin: 4px;
-            padding: 4px 0;
-        }
-        
-        .info-row {
             display: grid;
-            grid-template-columns: 130px 1fr;  /* метка / значение */
-            margin: 8px;
+            grid-template-columns: fit-content(45%) minmax(0, 1fr);
+            column-gap: 16px;
+            row-gap: 14px;
+            margin: 12px 8px;
             align-items: baseline;
         }
-        
+
+        .info-row { display: contents; }
+
         .info-label {
             color: #63e6be;
+            overflow-wrap: anywhere;
         }
-        
+
         .info-value {
             color: #e0e0e0;
-            word-break: break-word;  /* ← длинные адреса переносятся, а не выходят за экран */
+            overflow-wrap: anywhere;
+        }
+
+        /* Статистика: таблица метка / шкала / число */
+        .stats-table {
+            border-collapse: separate;
+            border-spacing: 14px 6px;
+            margin: 6px -6px;
+            max-width: 100%;
+            white-space: normal;
+        }
+        .stats-table th {
+            text-align: left;
+            font-weight: normal;
+            color: #e0e0e0;
+            padding: 0;
+        }
+        .stats-table td { padding: 0; }
+        .stats-delta {
+            text-align: right;
+            font-family: 'Courier New', monospace;
+            font-weight: bold;
+            white-space: nowrap;
+        }
+        .stats-bar {
+            font-family: 'Courier New', monospace;
+            letter-spacing: 1px;
+            white-space: nowrap;
+        }
+        .stats-val {
+            text-align: right;
+            color: #e0e0e0;
+            min-width: 2ch;
         }
 
 
@@ -454,9 +486,8 @@
             #input-area {
                 flex-direction: column;
             }
-            .info-row {
-                grid-template-columns: 110px 1fr;
-            }
+            .info-grid { column-gap: 12px; }
+            .stats-table { border-spacing: 8px 6px; font-size: 15px; }
 
             .help-row {
                 grid-template-columns: 90px 16px 1fr;
@@ -608,39 +639,64 @@
             }
         }
 
-        .help-row.highlighted-row {
-            border: 1px solid #fcc419;         /* Желтая рамка вокруг всей строки */
-            border-radius: 6px;
-            background: rgba(252, 196, 25, 0.08); /* Легкая заливка */
-            box-shadow: 0 0 8px rgba(252, 196, 25, 0.3); /* Свечение */
-            padding: 6px 12px;                 /* Внутренние отступы */
-            margin: 4px 0;                     /* Внешние отступы (вместо стандартных 8px) */
-        }
-        
-        /* Делаем текст самой команды work желтым */
-        .help-row.highlighted-row .help-cmd {
-            color: #fcc419;
-        }
-        
-        /* Плашка "Новое" */
-        .new-badge {
-            display: inline-block;
-            color: #14152e;                    /* Темный текст для контраста */
-            background: #fcc419;               /* Желтый фон */
-            font-size: 10px;
-            font-weight: bold;
-            position: static;                  /* Убираем абсолютное позиционирование */
-            transform-origin: center;          /* Точка вращения по центру */
-            padding: 1px 6px;
-            border-radius: 4px;
-            white-space: nowrap;
-            margin-left: 25px;                  /* Отступ от слова work */
-            vertical-align: middle;            /* Выравниваем по центру строки */
-            box-shadow: 0 0 5px rgba(252, 196, 25, 0.5);
-            animation: tiltBadge 1.5s ease-in-out infinite alternate;
-        }
-        
-        @keyframes tiltBadge {
-            0% { transform: translateX(-50%) rotate(-5deg); }
-            100% { transform: translateX(-50%) rotate(5deg); }
-        }
+    /* Выделенная строка команды (work). Отступы компенсируют margin обычных строк,
+       поэтому колонки команд/стрелок/описаний остаются ровно на своих местах */
+    .help-row.highlighted-row {
+        margin: 4px 0;
+        padding: 4px 8px;
+        border: 1px solid #fcc419;
+        border-radius: 6px;
+        background: rgba(252, 196, 25, 0.08);
+        box-shadow: 0 0 8px rgba(252, 196, 25, 0.3);
+    }
+    .help-row.highlighted-row .help-cmd { color: #fcc419; }
+    
+    /* Плашка «Новое» — обычный inline-элемент после описания, ничего не перекрывает */
+    .new-badge {
+        display: inline-block;
+        margin-left: 10px;
+        vertical-align: middle;
+        color: #14152e;
+        background: #fcc419;
+        font-size: 10px;
+        font-weight: bold;
+        padding: 1px 6px;
+        border-radius: 4px;
+        white-space: nowrap;
+        box-shadow: 0 0 5px rgba(252, 196, 25, 0.5);
+        animation: tiltBadge 1.5s ease-in-out infinite alternate;
+    }
+    @keyframes tiltBadge {
+        0%   { transform: rotate(-5deg); }
+        100% { transform: rotate(5deg); }
+    }
+    
+    /* Панель команд Чистилища: ряд кнопок над строкой ввода (верстка из пульта) */
+    #purgatory-cmd-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        padding: 8px;
+        background: rgba(20, 21, 46, 0.95);
+        border-top: 1px dashed #63e6be;
+        margin-top: auto;
+    }
+    #purgatory-cmd-bar button {
+        background: #1a1a1a;
+        border: 1px solid #444;
+        color: #0bff2c;
+        padding: 10px 15px;
+        cursor: pointer;
+        border-radius: 4px;
+        font-family: inherit;
+        font-size: 14px;
+    }
+    #purgatory-cmd-bar button:hover {
+        border-color: #63e6be;
+        color: #63e6be;
+    }
+    @media (max-width: 600px) {
+        #purgatory-cmd-bar { padding: 6px; }
+        #purgatory-cmd-bar button { padding: 8px 12px; }
+    }
+    
