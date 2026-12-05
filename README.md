@@ -47,4 +47,4 @@ git clone https://github.com/Developer151/IlluzShow-Game.git
 ## Документация
  
 - **[Вики](https://github.com/Developer151/IlluzShow-Game/wiki)** — подробное описание механик: возраст, команды, баланс Мрака и Света, Чистилище, достижения, сохранение, архитектура.
-- **[CHANGELOG.md](CHANGELOG.md)** — история версий.
+- **[CHANGELOG.md](Changelog.md)** — история версий.
