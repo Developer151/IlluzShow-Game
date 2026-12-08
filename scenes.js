@@ -394,7 +394,7 @@
             print('');
             print('Ты проснулся отдохнувшим.', 'color-green');
             await checkAgeMilestones();
-            
+
             // Обновляем соотношение мрака/света по действиям
             const sleepGains = { awareness: 1 };
             if (!isFirstParty()) updateDarknessLightByAction(sleepGains);
@@ -444,6 +444,7 @@
                 await aiSay('Баланс не изменился.');
             }
             print('');
+        }
 
             gameState.rebirth_count += 1;
             checkAchievements();   // тихо: достижение за перерождения попадёт в список ниже
@@ -458,8 +459,6 @@
             const mode1 = await requestMode();
             if (mode1 === 'exit') return;            // кат-сцена выхода уже отыграла
             return partyAssignment();
-            
-            }
         }
                 // ==================== СЦЕНА: РЕЖИМ ЗАПРОСА ПЕРЕД ПАРТИЕЙ ====================
         // Возвращает: 'continue' (игрок хочет играть) | 'exit' (запущен выход) | 'auto' (форс-назначение)
