@@ -2,6 +2,7 @@
 
         async function registrationScene() {
             //cls();
+            gameState.is_first_party = (gameState.rebirth_count ?? 0) === 0;
 
             print('', 'color-violet color-bold');
             await printSlow('Ты — чистое Сознание, только что погруженное в Корабль Земля.');
@@ -23,6 +24,15 @@
             print('');
             await sleep(300);
             await aiSay('Местом проведения первых партий являются иллюзорности в пределах 4995–5005-й.');
+            print('');
+            await sleep(300);
+            
+            // Дополнительное объяснение для первой партии
+            if (isFirstParty()) {
+                await aiSay(REGISTRATION_TUTORIAL_TEXT.quick);
+                await aiSay(REGISTRATION_TUTORIAL_TEXT.staff);
+            }
+            
             print('');
             await sleep(300);
             await aiSay('Перед каждой новой партией память о прошлой партии будет стираться.');
@@ -95,12 +105,22 @@
             `;
             printHTML(html);
 
-            if (gameState.light > gameState.darkness) {
-                await aiSay('Свет преобладает. Следующая партия будет благоприятной.');
-            } else if (gameState.darkness > gameState.light) {
-                await aiSay('Мрак преобладает. Следующая партия будет тяжёлой.');
+            if (isFirstParty()) {
+                if (gameState.light > gameState.darkness) {
+                    await aiSay(`Свет преобладает. ${REGISTRATION_TUTORIAL_TEXT.balanceNote}`);
+                } else if (gameState.darkness > gameState.light) {
+                    await aiSay(`Мрак преобладает. ${REGISTRATION_TUTORIAL_TEXT.balanceNote}`);
+                } else {
+                    await aiSay(`Баланс нейтрален. ${REGISTRATION_TUTORIAL_TEXT.balanceNote}`);
+                }
             } else {
-                await aiSay('Баланс нейтрален. Партия без преимуществ.');
+                if (gameState.light > gameState.darkness) {
+                    await aiSay('Свет преобладает. Следующая партия будет благоприятной.');
+                } else if (gameState.darkness > gameState.light) {
+                    await aiSay('Мрак преобладает. Следующая партия будет тяжёлой.');
+                } else {
+                    await aiSay('Баланс нейтрален. Партия без преимуществ.');
+                }
             }
             return partyAssignment();
         }
@@ -110,7 +130,7 @@
             return code;
         }
 
-        function createAvatar() {
+        async function createAvatar() {
             //cls();
             header(' РОЖДЕНИЕ АВАТАРА ');
 
@@ -152,6 +172,14 @@
             currentScene = 'main';
             inputArea.style.display = 'flex';
             commandInput.focus();
+
+            // Первая партия — обучение стартует сразу после рождения аватара
+            if (isFirstParty()) {
+                await startTutorial();
+            } else {
+                inputArea.style.display = 'flex';
+                commandInput.focus();
+            }
         }
 
         async function checkRandomDeath() {
@@ -192,68 +220,82 @@
                 await sleep(1000);
                 return;
             }
-        
-            if (gameState.fatigueCount >= 2) {
-                if (Math.random() < 0.5) {
-                    print('Ваш аватар устал, поспите', 'color-red');
-                    await sleep(1000);
-                    return; // Прерываем исследование
-                }
-            }
-        
+
+            // Усталость: «раскачка» перед действием и шанс полусона
+            const fatigue = await fatigueBeginAction();
+            if (fatigue.napped) return;
+
             header(' ИССЛЕДОВАНИЕ ');
-        
+
             const ageStage = getAgeStage(gameState.age);
-        
+
             print(`Ты исследуешь местность: ${gameState.location}.`, 'color-gray');
             print(`Возраст: ${formatAge(gameState.age)} | Этап: ${ageStage.title}`, 'color-cyan');
             await sleep(300);
-        
-            const event = getEventForAge(gameState.age);
-        
+
+            let event = getEventForAge(gameState.age);
+            let tutorialAllowed = null;    // индекс разрешённого варианта в обучении
+            let tutorialGateFn = null;     // реплики ИИ, пока выбор заблокирован
+
+            if (gameState.tutorial_active) {
+                const t = tutorialBeginExplore();
+                if (t.event) event = t.event;
+                tutorialAllowed = t.allowed ? t.allowed[0] : null;
+                tutorialGateFn = t.gate;
+            }
+
             print('', 'color-yellow color-bold');
             print(event.name, 'color-yellow color-bold');
             print(event.desc);
             print('');
-        
+
             const choices = event.choices;
             const options = choices.map(choice => choice.text);
-            const idx = await choiceInput('Что ты делаешь?', options);
-        
+
+            let idx;
+            if (gameState.tutorial_active && tutorialAllowed !== null) {
+                idx = await tutorialChoiceInput('Что ты делаешь?', options, tutorialAllowed, tutorialGateFn, fatigue.choiceMs);
+            } else {
+                idx = await choiceInput('Что ты делаешь?', options, { delayMs: fatigue.choiceMs });
+            }
+
             if (idx === null) return;
-        
+
             const selected = choices[idx];
             await applyEffects(selected.effects);
             print('');
-        
-            const shouldRebirth = updateDarknessLightByAction(selected.effects);
-        
+
+            // В первой (обучающей) партии баланс Мрака/Света не работает
+            let shouldRebirth = false;
+            if (!isFirstParty()) {
+                shouldRebirth = updateDarknessLightByAction(selected.effects);
+            }
+
             if (selected.effects.morality > 0) {
                 print('Ты поступил по совести.', 'color-green');
             } else if (selected.effects.morality < 0) {
                 print('Ты сделал тёмный выбор.', 'color-red');
             }
-        
+
             const ageBefore = advanceAge();
             recordPartyMoment(ageBefore, event, selected);
-            
+
             gameState.history.push(
                 `Возраст ${formatAge(ageBefore)}–${formatAge(gameState.age)}: ${event.name} в ${gameState.location}`
             );
-            
-            gameState.fatigueCount++; // НОВОЕ: Увеличиваем усталость
-            checkAgeMilestones(); 
 
-            // ... (тут код проверки ачивок)
             showHUD();
             print('');
+
+            // Продолжение обучения после выбора (эффекты и HUD уже выведены)
+            if (gameState.tutorial_active) await tutorialAfterExplore();
+            await checkAgeMilestones();
+
             const isRandomDead = await checkRandomDeath();
-                if (isRandomDead) return;
-            // Если перешагнули 76.5, проверяем на случайную смерть
+            if (isRandomDead) return;
             const isDead = await checkPostLimitDeath();
-        
-        if (isDead) return;
-        
+            if (isDead) return;
+
             // Этот блок оставлен на будущее, если захочешь сделать немедленное
             // перерождение при полном Свете или Мраке.
             if (shouldRebirth) {
@@ -267,6 +309,10 @@
                 await sleep(1000);
                 return;
             }
+
+            // Усталость: «раскачка» перед действием и шанс полусона
+            const fatigue = await fatigueBeginAction();
+            if (fatigue.napped) return;
 
             header(' РАБОТА ');
 
@@ -287,7 +333,7 @@
             print('');
 
             // Работа влияет на соотношение мрака и света так же, как исследование
-            updateDarknessLightByAction(gains);
+            if (!isFirstParty()) updateDarknessLightByAction(gains);
 
             if (gains.morality > 0) {
                 print('Ты поступил по совести.', 'color-green');
@@ -301,7 +347,7 @@
                 `Возраст ${formatAge(workAgeBefore)}–${formatAge(gameState.age)}: Работа в ${gameState.location}`
             );
 
-            checkAgeMilestones();
+            await checkAgeMilestones();
             showHUD();
             print('');
 
@@ -318,7 +364,7 @@
                 await sleep(1000);
                 return;
             }
-            gameState.fatigueCount = 0;
+            fatigueReset();
 
             //cls();
             header(' СОН ');
@@ -341,17 +387,17 @@
             gameState.history.push(
                 `Возраст ${formatAge(sleepAgeBefore)}–${formatAge(gameState.age)}: Сон`
             );
-            checkAgeMilestones();   // если сон довёл до 16 лет — сообщение про help
             
             const isDead = await checkPostLimitDeath();
             if (isDead) return;
 
             print('');
             print('Ты проснулся отдохнувшим.', 'color-green');
-
+            await checkAgeMilestones();
+            
             // Обновляем соотношение мрака/света по действиям
             const sleepGains = { awareness: 1 };
-            const shouldRebirthSleep = updateDarknessLightByAction(sleepGains);
+            if (!isFirstParty()) updateDarknessLightByAction(sleepGains);
         }
 
         async function purgatory() {
@@ -363,6 +409,9 @@
             print('', 'color-reset');
 
             showSprite('purgatory');
+
+            // Обучение заканчивается вместе с партией
+            if (gameState.tutorial_active) endTutorial();
 
             await aiSay('Партия завершена.');
             await aiSay('Анализирую результаты...');
@@ -381,7 +430,8 @@
             print('');
 
             // Обновление баланса
-           const totalChange = diffIntellect + diffEmotions;
+        if (!isFirstParty()) {
+            const totalChange = diffIntellect + diffEmotions;
                 if (totalChange > 0) {
                 gameState.light = Math.min(100, gameState.light + Math.abs(totalChange));
                 gameState.darkness = 100 - gameState.light;
@@ -410,7 +460,7 @@
             return partyAssignment();
             
             }
-        
+        }
                 // ==================== СЦЕНА: РЕЖИМ ЗАПРОСА ПЕРЕД ПАРТИЕЙ ====================
         // Возвращает: 'continue' (игрок хочет играть) | 'exit' (запущен выход) | 'auto' (форс-назначение)
         async function requestMode() {
@@ -420,8 +470,7 @@
             let result = null;
 
             await aiSay('Запускаем новую партию или вы хотите что то запросить?');
-            await aiSay('Например, вы можете запросить повторно информацию о достижениях или статистике, нажав на кнопки перед собой');
-            await aiSay('Вы также можете сделать запрос на выход из иллюзорностей, для этого вам потребуется Оператор КЗ.');
+            await aiSay('Вы можете запросить повторно информацию о достижениях или о статистике.');
             print('');
             showPurgatoryCmdBar();   // кнопки stats / achieve над строкой ввода
 
@@ -587,7 +636,8 @@
             print('');
             await sleep(400);
 
-            // автосохранение
+            // автосохранение: помечаем его — после выхода из игры оно НЕ может быть применено
+            gameState.exited_illusion = true;
             try { saveGame(); } catch (e) {}
             await aiSay('Резервные копии партии сохранены.');
             print('');

@@ -200,43 +200,51 @@
         }
 
         // ==================== СОСТОЯНИЕ ИГРЫ ====================
-        let gameState = {
-            consciousness_id: "",
-            is_engineer: false,
-            avatar_name: "",
-            country: "",
-            city: "",
-            location: "",
-            settlement_type: "",
-            party_number: 0,
-            party_count: 0,
-            scenario: ["", "", ""],
-            darkness: 50,
-            light: 50,
-            illusion_level: 5000,
-            party_direction: "neutral",
-            stats: { intellect: 10, morality: 10, emotions: 10, awareness: 0, violations: 0 },
-            start_stats: {},
-            inventory: [],
-            visited_countries: new Set(),
-            visited_cities: new Set(),
-            visited_locations: new Set(),
-            rebirth_count: 0,
-            death_count: 0,
-            age: 0,
-            alive: true,
-            in_purgatory: false,
-            kz_verdict: "",
-            history: [],
-            partyMoments: [],   // события explore за текущую партию (для «лучших моментов»)
-            color_scheme: "",
-            achievements: JSON.parse(JSON.stringify(DEFAULT_ACHIEVEMENTS)),
-            postLimitActions: 0,
-            fatigueCount: 0, 
-            workUnlockedNotificationShown: false, 
-            workHighlightActive: false,
-            workHighlightUses: 0
-        };
+        // Чистое начальное состояние (новая игра / новая регистрация)
+        function freshGameState() {
+            return {
+                consciousness_id: "",
+                is_engineer: false,
+                avatar_name: "",
+                country: "",
+                city: "",
+                location: "",
+                settlement_type: "",
+                party_number: 0,
+                party_count: 0,
+                is_first_party: false,
+                scenario: ["", "", ""],
+                darkness: 50,
+                light: 50,
+                party_direction: "neutral",
+                stats: { intellect: 10, morality: 10, emotions: 10, awareness: 0, violations: 0 },
+                start_stats: {},
+                inventory: [],
+                visited_countries: new Set(),
+                visited_cities: new Set(),
+                visited_locations: new Set(),
+                rebirth_count: 0,
+                death_count: 0,
+                age: 0,
+                alive: true,
+                in_purgatory: false,
+                kz_verdict: "",
+                history: [],
+                partyMoments: [],   // события explore за текущую партию (для «лучших моментов»)
+                color_scheme: "",
+                achievements: JSON.parse(JSON.stringify(DEFAULT_ACHIEVEMENTS)),
+                postLimitActions: 0,
+                fatigue: { n: 0, cmd: 0, choice: 0 },
+                fatigueHints: { a: false, b: false },
+                tutorial_active: false,
+                workUnlockedNotificationShown: false, 
+                workHighlightActive: false,
+                workHighlightUses: 0,
+                exited_illusion: false   // сохранение сделано перед кат-сценой выхода: применить его нельзя
+            };
+        }
+
+        let gameState = freshGameState();
 
         let currentScene = "intro";
         let isBusy = false;
@@ -502,14 +510,14 @@
             print('');
         }
 
-        function saveGame() {
+        function saveGame(silent) {
             const saveData = Object.assign({}, gameState, {
                 visited_countries: Array.from(gameState.visited_countries),
                 visited_cities: Array.from(gameState.visited_cities),
                 visited_locations: Array.from(gameState.visited_locations)
             });
             localStorage.setItem(getSaveKey(), JSON.stringify(saveData));
-            print('💾 Прогресс сохранён', 'color-green');
+            if (!silent) print('💾 Прогресс сохранён', 'color-green');
         }
         function loadGame() {
             const saved = localStorage.getItem(getSaveKey());
@@ -520,20 +528,54 @@
                     visited_cities: new Set(data.visited_cities || []),
                     visited_locations: new Set(data.visited_locations || [])
                 });
+                delete gameState.illusion_level;   // устаревшее поле из старых сохранений
+                if (!loadColorScheme() && gameState.color_scheme) storeColorScheme(gameState.color_scheme);
                 return true;
             }
             return false;
         }
 
         function deleteSave() {
-            localStorage.removeItem(getSaveKey());
+            localStorage.removeItem(getSaveKey());   // гамму (ключ ниже) не трогаем
+        }
+
+        // Цветовая гамма хранится отдельно от сохранения: она выбирается ДО регистрации,
+        // поэтому не должна стираться вместе с ним.
+        const COLOR_SCHEMES = ['violet_green', 'black_white'];
+        function getColorKey() {
+            return getSaveKey() + '_ColorScheme';
+        }
+        function loadColorScheme() {
+            try {
+                const v = localStorage.getItem(getColorKey());
+                return COLOR_SCHEMES.includes(v) ? v : null;
+            } catch (e) { return null; }
+        }
+        function storeColorScheme(v) {
+            try { if (COLOR_SCHEMES.includes(v)) localStorage.setItem(getColorKey(), v); } catch (e) {}
         }
 
         // ==================== ВВОД/ВЫБОР ====================
-        function choiceInput(prompt, options) {
+        (function injectChoiceGreenStyle() {
+            const st = document.createElement('style');
+            st.id = 'choice-green-style';
+            st.textContent = `
+                .choice-btn.choice-green {
+                    background: rgba(81, 207, 102, 0.22);
+                    border-color: #51cf66;
+                    color: #8ce99a;
+                }
+                .choice-btn.choice-green:hover { background: rgba(81, 207, 102, 0.40); }
+            `;
+            document.head.appendChild(st);
+        })();
+        // opts.greenIndex — индекс кнопки, которую нужно окрасить в зелёный
+        function choiceInput(prompt, options, opts = {}) {
         return new Promise(resolve => {
-            print('', 'color-yellow');
-            print(`${prompt}`, 'color-yellow');
+            if (prompt) {
+                print('', 'color-yellow');
+                print(`${prompt}`, 'color-yellow');
+            }
     
             const container = document.createElement('div');
             container.className = 'choice-buttons';
@@ -542,6 +584,7 @@
             let locked = false;          // финальная блокировка: выбор уже принят
             let pending = [];            // нажатые индексы, ждущие подтверждения
             let commitTimer = null;      // таймер окна сбора нажатий
+            let inputLocked = false;     // усталость: выбор пока недоступен
     
             function lockAllButtons() {
                 document.querySelectorAll('.choice-btn').forEach(b => {
@@ -581,7 +624,7 @@
     
             // Регистрация нажатия (по цифре или по клику). Если locked — игнор.
             function registerChoice(i) {
-                if (locked) return;
+                if (locked || inputLocked) return;
                 if (!pending.includes(i)) pending.push(i);
     
                 // Первое нажатие открывает короткое окно сбора.
@@ -592,7 +635,7 @@
             }
     
             function onKey(e) {
-                if (locked) return;
+                if (locked || inputLocked) return;
                 if (e.ctrlKey || e.altKey || e.metaKey) return;
     
                 const n = parseInt(e.key, 10);
@@ -605,6 +648,7 @@
             options.forEach((opt, i) => {
                 const btn = document.createElement('button');
                 btn.className = 'choice-btn';
+                if (opts.greenIndex === i) btn.classList.add('choice-green');
                 btn.textContent = `[${i + 1}] ${opt}`;
                 btn.onclick = () => registerChoice(i);
                 container.appendChild(btn);
@@ -613,7 +657,18 @@
     
             output.appendChild(container);
             output.scrollTop = output.scrollHeight;
-    
+
+            // Усталость: первые delayMs миллисекунд кнопки выбора неактивны
+            const delayMs = opts.delayMs || 0;
+            if (delayMs > 0) {
+                inputLocked = true;
+                buttons.forEach(b => { b.disabled = true; b.style.opacity = '0.5'; b.style.pointerEvents = 'none'; });
+                bgTimeout(() => {
+                    inputLocked = false;
+                    buttons.forEach(b => { b.disabled = false; b.style.opacity = ''; b.style.pointerEvents = ''; });
+                }, delayMs);
+            }
+
             window.addEventListener('keydown', onKey);
         });
         }
@@ -953,6 +1008,7 @@
 
             gameState.party_number = Math.floor(Math.random() * 11) + 4995;
             gameState.party_count = gameState.rebirth_count + 1;
+            gameState.is_first_party = gameState.party_count === 1;
 
             const scenario = ILLUSION_SCENARIOS[Math.floor(Math.random() * ILLUSION_SCENARIOS.length)];
             const family = buildFamilyString(scenario[0]);
@@ -978,7 +1034,11 @@
 
             await aiSay(`Назначена иллюзорность #${gameState.party_number}.`);
             await aiSay(`Партия #${gameState.party_count}.`);
-            await aiSay(`Вектор партии: ${directionDisplay(gameState.party_direction)}.`);
+            
+            if (!isFirstParty()) {
+                await aiSay(`Вектор партии: ${directionDisplay(gameState.party_direction)}.`);
+            }
+            
             await aiSay(`Вы начнёте партию в ${family}, ${scenario[1]} год, ${countryName(gameState.country)}.`);
             print('');
             await sleep(300);
@@ -1044,8 +1104,10 @@
             printHTML(html);
             divider();
 
+        if (!isFirstParty()) {
             print(`  Вектор: ${directionDisplay(gameState.party_direction)}`, 'color-gray');
             divider();
+        }
             print(`  Посещено стран: ${gameState.visited_countries.size}/${Object.keys(LOCATIONS).length}`, 'color-gray');
             print('');
         }
@@ -1087,8 +1149,10 @@
             }).join('');
             printHTML(`<table class="stats-table"><tbody>${tbody}</tbody></table>`);
             divider();
-            print(`Вектор: ${directionDisplay(gameState.party_direction)}`);
-            print('');
+        if (!isFirstParty()) {
+            print(`  Вектор: ${directionDisplay(gameState.party_direction)}`, 'color-gray');
+            divider();
+            }
         }
 
         function showInventory() {
@@ -1127,18 +1191,29 @@
             print('');
         }
 
-        function checkAgeMilestones() {
-            if (gameState.age >= 16 && !gameState.workUnlockedNotificationShown) {
+        async function checkAgeMilestones() {
+            if (gameState.age < 16) return;
+        
+            // Однократное уведомление об открытии работы
+            if (!gameState.workUnlockedNotificationShown) {
                 gameState.workUnlockedNotificationShown = true;
                 gameState.workHighlightActive = true;
                 gameState.workHighlightUses = 0;
-                
+        
                 header(' НОВАЯ ФУНКЦИЯ ');
-                print('Появилась новая команда, введите h или help чтобы её увидеть', 'color-yellow');
+        
+                await aiSay(TUTORIAL_TEXT.age16);
+        
                 print('');
             }
+        
+            // Если игрок проходит первое обучение — завершаем его
+            // непосредственно при достижении 16 лет
+            if (gameState.tutorial_active) {
+                await finishTutorial();
+            }
         }
-
+        
         function showHelp() {
             header(' СПРАВКА ');
             const commands = [
@@ -1241,196 +1316,6 @@
             return false;
         }
 
-        function pixelTransition(fromColor, toColor, duration) {
-            return new Promise(resolve => {
-                const ov = document.getElementById('pixel-overlay');
-                ov.style.opacity = '1';
-                const start = performance.now();
-                function step(now) {
-                    let p = (now - start) / duration;
-                    if (p > 1) p = 1;
-                    const c = lerpColor(fromColor, toColor, p);
-                    // квантование "пикселей": ступенчатая смена (эффект пикселизации по времени)
-                    ov.style.background = c;
-                    document.body.style.background = c;
-                    if (p < 1) nextFrame(step);
-                    else resolve();
-                }
-                nextFrame(step);
-            });
-        }
-
-        function hex2rgb(h) {
-            h = h.replace('#', '');
-            return [parseInt(h.substr(0,2),16), parseInt(h.substr(2,2),16), parseInt(h.substr(4,2),16)];
-        }
-        function lerpColor(a, b, t) {
-            // квантуем t по 12 ступеням -> ступенчатая "пиксельная" смена
-            const steps = 12;
-            const qt = Math.round(t * steps) / steps;
-            const ca = hex2rgb(a), cb = hex2rgb(b);
-            const r = Math.round(ca[0] + (cb[0]-ca[0])*qt);
-            const g = Math.round(ca[1] + (cb[1]-ca[1])*qt);
-            const bl = Math.round(ca[2] + (cb[2]-ca[2])*qt);
-            return `rgb(${r},${g},${bl})`;
-        }
-
-        // Плавное затемнение в чёрный через pixel-overlay (поверх цифр, под текстом)
-        function fadeToBlack(duration) {
-            return new Promise(resolve => {
-                const ov = document.getElementById('pixel-overlay');
-                ov.style.background = '#000000';
-                ov.style.opacity = '0';
-                const start = performance.now();
-                function step(now) {
-                    let p = (now - start) / duration;
-                    if (p > 1) p = 1;
-                    ov.style.opacity = String(p);
-                    if (p < 1) nextFrame(step);
-                    else resolve();
-                }
-                nextFrame(step);
-            });
-        }
-
-        // ASCII-круг: наполнитель — серые 1/0, круг — половина красная / половина ярко-фиолетовая
-        async function renderAsciiCircle() {
-        const containerWidth = (output && output.clientWidth) || window.innerWidth;
-        const R = 22;
-        const cols = R * 2 + 1;
-    
-        // Реальное соотношение: ширина символа ≈ 0.6 * fontSize,
-        // высота строки = lineHeight * fontSize = 1 * fontSize.
-        // Значит клетка выше, чем шире, примерно в 1.6–1.7 раза.
-        // Компенсируем это коэффициентом сжатия по Y.
-        const cellAspect = 0.62;        // ширина / высота символа
-        const ySquash = 2.0 / cellAspect; // ≈ 1.61 — во столько раз сжимаем Y
-    
-        let fontSize = containerWidth / (cols * (cellAspect + 0.06));
-        fontSize = Math.max(8, Math.min(fontSize, 60));
-        const letterSpacing = Math.max(0, Math.round(fontSize * 0.06));
-    
-        // Какие строки вообще содержат кольцо
-        const ringRowsY = [];
-        for (let y = -R; y <= R; y++) {
-            let hasRing = false;
-            for (let x = -R; x <= R; x++) {
-                const dist = Math.sqrt(x * x + (y * ySquash) * (y * ySquash));
-                if (Math.abs(dist - R) < 0.9) { hasRing = true; break; }
-            }
-            if (hasRing) ringRowsY.push(y);
-        }
-    
-        const wrap = document.createElement('div');
-        wrap.style.fontFamily = "'Arial', monospace";
-        wrap.style.lineHeight = '1';
-        wrap.style.fontSize = fontSize + 'px';
-        wrap.style.letterSpacing = letterSpacing + 'px';
-        wrap.style.whiteSpace = 'pre';
-        wrap.style.textAlign = 'center';
-        wrap.style.overflow = 'hidden';   // ← не даём кругу вылезти за контейнер
-        output.appendChild(wrap);
-    
-        const ringSpans = [];
-        let charCount = 0;
-    
-        for (const y of ringRowsY) {
-            const rowDiv = document.createElement('div');
-            for (let x = -R; x <= R; x++) {
-                const dist = Math.sqrt(x * x + (y * ySquash) * (y * ySquash));
-                if (Math.abs(dist - R) < 0.9) {
-                    const span = document.createElement('span');
-                    span.textContent = Math.random() < 0.5 ? '1' : '0';
-                    span.style.color = 'rgba(255, 90, 40, .55)';
-                    rowDiv.appendChild(span);
-                    ringSpans.push(span);
-                    charCount++;
-                    if (charCount % 5 === 0) {
-                        output.scrollTop = output.scrollHeight;
-                        await sleep(28 + Math.random() * 22);
-                    }
-                } else {
-                    rowDiv.appendChild(document.createTextNode(' '));
-                }
-            }
-            wrap.appendChild(rowDiv);
-            output.scrollTop = output.scrollHeight;
-            await sleep(70 + Math.random() * 80);
-        }
-    
-        // Мерцание кольца
-        await new Promise(resolve => {
-            const start = performance.now();
-            const durationMs = 1000;
-            let lastDraw = 0;
-            let raf2 = null;   // ← объявляем ДО первого requestAnimationFrame
-    
-            function tick(now) {
-                if (now - lastDraw > 110) {
-                    lastDraw = now;
-                    ringSpans.forEach(span => {
-                        // иногда пробел — «дыхание»
-                        const roll = Math.random();
-                        if (roll < 0.08) {
-                            span.textContent = ' ';
-                        } else {
-                            span.textContent = Math.random() < 0.5 ? '1' : '0';
-                        }
-                        const bright = Math.random() < 0.14;
-                        span.style.color = bright
-                            ? 'rgba(255, 150, 60, .95)'
-                            : `rgba(255, 70, 30, ${(0.35 + Math.random() * 0.4).toFixed(2)})`;
-                    });
-                }
-                if (now - start < durationMs) {
-                    nextFrame(tick);
-                } else {
-                    ringSpans.forEach(span => {
-                        span.textContent = Math.random() < 0.5 ? '1' : '0';
-                        span.style.color = 'rgba(255, 90, 40, .85)';
-                    });
-                    resolve();
-                }
-            }
-            nextFrame(tick);
-        });
-    
-        output.scrollTop = output.scrollHeight;
-        }
-
-        function startMatrixRain() {
-            return new Promise(resolve => {
-                const canvas = document.getElementById('matrix-canvas');
-                canvas.style.display = 'block';
-        
-                // ← сохраняем ссылку на stop первого запуска
-                let stopNoise = startMatrixNoise(canvas, {
-                    rampMultiplier: 5,
-                    rampMs: 10000
-                });
-        
-                const errorEl = document.getElementById('final-error');
-                (async () => {
-                    await sleep(10000);
-                    errorEl.classList.add('breathing');
-        
-                    stopNoise();   // ← теперь работает — ссылка есть
-                    canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
-        
-                    stopNoise = startMatrixNoise(canvas, {
-                        calmFps: 40,
-                        calmFlickerChance: 0.05,
-                        brightChance: 0.012,
-                        bgColor: '#05030b',
-                        dimColor: (a) => `rgba(125, 125, 155, ${a})`,
-                        brightColor: 'rgba(220, 220, 240, 0.75)'
-                    });
-                })();
-        
-                resolve();
-            })
-        }
-
         // ==================== РАБОТА В ФОНОВОЙ ВКЛАДКЕ ====================
         // Скрытая вкладка: requestAnimationFrame полностью замораживается, а setTimeout в основном
         // потоке замедляется (до одного срабатывания в секунду и реже). Поэтому все паузы, печать и
@@ -1522,6 +1407,95 @@
             t = bgTimeout(run, document.hidden ? 50 : 250);
         }
 
+        // ==================== УСТАЛОСТЬ (перенесено из fatigue.js) ====================
+        // Счётчик n — число действий explore/work подряд без сна. Чем больше n,
+        // тем дольше «раскачка» перед командой и тем дольше недоступен выбор;
+        // с 7-го действия появляется шанс «полусна». Команда sleep обнуляет всё.
+
+        function getFatigue() {
+            if (!gameState.fatigue || typeof gameState.fatigue.n !== 'number') {
+                gameState.fatigue = { n: 0, cmd: 0, choice: 0 };
+            }
+            return gameState.fatigue;
+        }
+
+        function getFatigueHints() {
+            if (!gameState.fatigueHints) gameState.fatigueHints = { a: false, b: false };
+            return gameState.fatigueHints;
+        }
+
+        function fatigueReset() {
+            gameState.fatigue = { n: 0, cmd: 0, choice: 0 };
+        }
+
+        const fatigueRound = (x) => Math.round(x * 1000) / 1000;
+
+        // Состояние усталости на следующем действии (n -> n+1):
+        //  3-е действие: 1,0 с до запуска команды и 2,0 с на выбор;
+        //  4–6: линейно до 2,0 / 3,5 с; 7–15: по +1 с к обеим; дальше потолок.
+        function fatigueNext(f) {
+            const n = f.n + 1;
+            let cmd = f.cmd, choice = f.choice;
+            if (n === 3) { cmd = 1; choice = 2; }
+            else if (n > 3 && n <= 6) { cmd += 1 / 3; choice += 0.5; }
+            else if (n >= 7 && n <= 15) { cmd += 1; choice += 1; }
+            return { n, cmd: fatigueRound(cmd), choice: fatigueRound(choice) };
+        }
+
+        // Шанс полусна: 7-е действие — 5%, 8-е — 10%, с 9-го — 20%.
+        function napChance(n) {
+            if (n < 7) return 0;
+            if (n === 7) return 0.05;
+            if (n === 8) return 0.10;
+            return 0.20;
+        }
+
+        // Вызывается в начале explore/work. Ждёт «раскачку» перед запуском команды
+        // и бросает кубик на полусон. Возвращает { napped, choiceMs }: napped —
+        // действие заменено полусном; choiceMs — сколько миллисекунд кнопки
+        // выбора остаются недоступны.
+        async function fatigueBeginAction() {
+            const f = getFatigue();
+            const next = fatigueNext(f);
+
+            if (next.cmd > 0) {
+                print('…', 'color-gray');
+                await sleep(next.cmd * 1000);
+            }
+
+            const chance = napChance(next.n);
+            if (chance > 0 && Math.random() < chance) {
+                print(FATIGUE_TEXT.nap, 'color-violet');
+                print('');
+                // полусон срезает накопленные секунды наполовину; возраст не тратится, счётчик не растёт
+                f.cmd = fatigueRound(f.cmd / 2);
+                f.choice = fatigueRound(f.choice / 2);
+                return { napped: true, choiceMs: 0 };
+            }
+
+            gameState.fatigue = next;
+            // подсказки об усталости (в обучении их озвучивает tutorial.js)
+            if (!gameState.tutorial_active) await fatigueHints();
+            return { napped: false, choiceMs: Math.round(next.choice * 1000) };
+        }
+
+        // Подсказки ИИ КЗ на 3-м и 6-м действии: один раз за партию
+        async function fatigueHints() {
+            const f = getFatigue();
+            const h = getFatigueHints();
+            if (f.n >= 3 && !h.a) {
+                h.a = true;
+                await aiSay(FATIGUE_TEXT.a);
+                print('');
+            }
+            if (f.n >= 6 && !h.b) {
+                h.b = true;
+                await aiSay(FATIGUE_TEXT.b);
+                await aiSay(FATIGUE_TEXT.sleep);
+                print('');
+            }
+        }
+
         // ==================== ОБРАБОТКА КОМАНД ====================
         const COMMANDS = [
             "help", "profile", "stats", "explore", "work",
@@ -1561,6 +1535,11 @@
             });
         
             try {
+                // Обучение: команды не из белого списка ИИ КЗ объясняет и пропускает
+                if (!(await tutorialGate(cmd))) {
+                    return;
+                }
+                
                 switch(cmd) {
                     case 'help':
                         showHelp();
@@ -1616,344 +1595,7 @@
                     inputArea.style.display = 'flex';
                     commandInput.focus();
                 }
-    }
-}
-
-
-        // ==================== ШУМ ЗАГРУЗКИ ИНТЕРФЕЙСА (переиспользуемый) ====================
-        // Фон из цифр и заглавных латинских букв. Параметризован цветом и разгоном
-        // скорости мерцания — используется и на интро, и на финальном экране.
-        function startMatrixNoise(canvas, options = {}) {
-            const {
-                chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-                bgColor = '#05030b',
-                dimColor = (a) => `rgba(130, 130, 165, ${a})`,
-                brightColor = 'rgba(225, 225, 240, 0.85)',
-                brightChance = 0.035,
-                marginChance = 0.34,
-                baseInterval = 90,
-                rampMultiplier = 1,
-                rampMs = 0,
-                transparentBg = false,
-                spreadMs = 0,
-                sprayMs = 0,
-                sprayBgColor = null,
-                calmFps = 0,              // если > 0 — плавное спокойное мерцание в 40 FPS
-                calmFlickerChance = 0.06  // какая доля символов слегка меняется каждый кадр
-            } = options;
-
-
-            const ctx = canvas.getContext('2d');
-            let running = true;
-            let raf = null;
-            let lastDraw = 0;
-            const startT = performance.now();
-            // Пороги появления клеток для режима "распылитель": у каждой клетки
-            // свой случайный момент, поэтому экран заполняется точечно, а не кругом.
-            let sprayThresh = null;
-            let sprayCols = 0;
-
-            function resize() {
-                const dpr = window.devicePixelRatio || 1;
-                canvas.width = canvas.clientWidth * dpr;
-                canvas.height = canvas.clientHeight * dpr;
             }
-            resize();
-            window.addEventListener('resize', resize);
-
-            function draw() {
-                const dpr = window.devicePixelRatio || 1;
-                const fontSize = 14 * dpr;
-                const cellW = fontSize * 0.62;
-                const cellH = fontSize * 1.15;
-
-                if (transparentBg) {
-                    ctx.clearRect(0, 0, canvas.width, canvas.height);
-                } else {
-                    ctx.fillStyle = bgColor;
-                    ctx.fillRect(0, 0, canvas.width, canvas.height);
-                }
-                ctx.font = `${fontSize}px 'Arial', monospace`;
-                ctx.textBaseline = 'top';
-
-                const cols = Math.ceil(canvas.width / cellW);
-                const rows = Math.ceil(canvas.height / cellH);
-
-                // Радиус распространения от центра (для spreadMs > 0): 0 -> весь экран
-                const cc = cols / 2, cr = rows / 2;
-                const maxDist = Math.sqrt(cc * cc + cr * cr);
-                let radius = maxDist;
-                if (spreadMs > 0) {
-                    let p = (performance.now() - startT) / spreadMs;
-                    if (p > 1) p = 1;
-                    const eased = 1 - Math.pow(1 - p, 2); // ускоряющееся распространение
-                    radius = maxDist * eased;
-                }
-
-                // Прогресс распыления (0..1): доля экрана, которая уже "прогрузилась"
-                let sprayP = 1;
-                if (sprayMs > 0) {
-                    sprayP = (performance.now() - startT) / sprayMs;
-                    if (sprayP > 1) sprayP = 1;
-                    // раскладываем/пересоздаём пороги при изменении размера сетки
-                    if (!sprayThresh || sprayCols !== cols || sprayThresh.length !== cols * rows) {
-                        sprayCols = cols;
-                        sprayThresh = new Float32Array(cols * rows);
-                        for (let i = 0; i < sprayThresh.length; i++) sprayThresh[i] = Math.random();
-                    }
-                }
-
-                for (let r = 0; r < rows; r++) {
-                    for (let c = 0; c < cols; c++) {
-                        if (spreadMs > 0) {
-                            const dc = c - cc, dr = r - cr;
-                            if (Math.sqrt(dc * dc + dr * dr) > radius) continue;
-                        }
-                        // === РЕЖИМ РАСПЫЛИТЕЛЯ (аэрограф) ===
-                        // Клетка "прогружается", когда прогресс времени дошёл до её
-                        // случайного порога, и ПОСЛЕ этого остаётся занятой навсегда:
-                        // никаких marginChance-пропусков, чтобы экран не мерцал дырами,
-                        // а точечно и необратимо заполнялся сеткой символов.
-                        if (sprayMs > 0 && sprayThresh) {
-                            if (sprayThresh[r * cols + c] > sprayP) continue; // ещё не прогрузилась
-                            // тёмная плашка под клеткой — закрывает чат под канвасом,
-                            // так что распылитель реально ЗАМЕНЯЕТ экран, а не лежит поверх
-                            if (sprayBgColor) {
-                                ctx.fillStyle = sprayBgColor;
-                                ctx.fillRect(c * cellW, r * cellH, cellW + 1, cellH + 1);
-                            }
-                            const ch = chars[(Math.random() * chars.length) | 0];
-                            const bright = Math.random() < brightChance;
-                            ctx.fillStyle = bright ? brightColor : dimColor(0.35 + Math.random() * 0.55);
-                            ctx.fillText(ch, c * cellW, r * cellH);
-                            continue;
-                        }
-
-                        if (Math.random() < marginChance) continue; // пропуски, как на скриншоте-референсе
-                        const ch = chars[(Math.random() * chars.length) | 0];
-                        const bright = Math.random() < brightChance;
-                        ctx.fillStyle = bright ? brightColor : dimColor(0.10 + Math.random() * 0.22);
-                        ctx.fillText(ch, c * cellW, r * cellH);
-                    }
-                }
-            }
-
-            // === СПОКОЙНЫЙ РЕЖИМ (calmFps > 0) ===
-            // Сетка символов хранится между кадрами, каждый кадр меняется лишь малая доля клеток —
-            // остальное неподвижно, поэтому мерцание спокойное, а перерисовка дешёвая.
-            let calmGrid = null, calmCols = 0, calmRows = 0, calmDpr = 1;
-
-            function calmCellStyle() {
-                const bright = Math.random() < brightChance;
-                return {
-                    ch: chars[(Math.random() * chars.length) | 0],
-                    color: bright ? brightColor : dimColor(0.10 + Math.random() * 0.18)
-                };
-            }
-
-            function drawCalm() {
-                const dpr = window.devicePixelRatio || 1;
-                const fontSize = 14 * dpr;
-                const cellW = fontSize * 0.62;
-                const cellH = fontSize * 1.15;
-                const cols = Math.ceil(canvas.width / cellW);
-                const rows = Math.ceil(canvas.height / cellH);
-
-                ctx.font = `${fontSize}px 'Arial', monospace`;
-                ctx.textBaseline = 'top';
-
-                // первый кадр или смена размера: фон + полная сетка
-                if (!calmGrid || calmCols !== cols || calmRows !== rows || calmDpr !== dpr) {
-                    calmCols = cols; calmRows = rows; calmDpr = dpr;
-                    calmGrid = new Array(cols * rows);
-                    ctx.fillStyle = bgColor;
-                    ctx.fillRect(0, 0, canvas.width, canvas.height);
-                    for (let r = 0; r < rows; r++) {
-                        for (let c = 0; c < cols; c++) {
-                            // немного воздуха, чтобы фон не был сплошной кашей
-                            if (Math.random() < 0.22) { calmGrid[r * cols + c] = null; continue; }
-                            const cell = calmCellStyle();
-                            calmGrid[r * cols + c] = cell;
-                            ctx.fillStyle = cell.color;
-                            ctx.fillText(cell.ch, c * cellW, r * cellH);
-                        }
-                    }
-                    return;
-                }
-
-                // дальше — меняем только малую долю клеток
-                const n = calmGrid.length;
-                const changes = Math.max(1, Math.round(n * calmFlickerChance));
-                for (let k = 0; k < changes; k++) {
-                    const i = (Math.random() * n) | 0;
-                    const c = i % cols, r = (i / cols) | 0;
-                    ctx.fillStyle = bgColor;
-                    ctx.fillRect(c * cellW, r * cellH, cellW + 1, cellH + 1);
-                    if (Math.random() < 0.15) { calmGrid[i] = null; continue; }   // клетка «дышит»: гаснет...
-                    const cell = calmCellStyle();                                  // ...или меняет символ
-                    calmGrid[i] = cell;
-                    ctx.fillStyle = cell.color;
-                    ctx.fillText(cell.ch, c * cellW, r * cellH);
-                }
-            }
-
-            function currentInterval(now) {
-                if (!rampMs || rampMultiplier <= 1) return baseInterval;
-                let p = (now - startT) / rampMs;
-                if (p > 1) p = 1;
-                const mult = 1 + (rampMultiplier - 1) * p; // 1x -> rampMultiplier x
-                return baseInterval / mult;
-            }
-
-            function loop(now) {
-                if (!running) return;
-
-                if (calmFps > 0) {
-                    // Спокойный режим: около 40 FPS
-                    if (now - lastDraw >= 1000 / calmFps) {
-                        lastDraw = now;
-                        if (!document.hidden) drawCalm();
-                    }
-                } else {
-                    // Обычный режим: редкая перерисовка — мерцание, а не анимация 60fps
-                    if (now - lastDraw > currentInterval(now)) {
-                        lastDraw = now;
-                        if (!document.hidden) draw();   // скрытую вкладку не рисуем: экономим CPU, время идёт дальше
-                    }
-                }
-                nextFrame(loop);   // цикл продолжается в ОБОИХ режимах, в том числе на фоне
-            }
-            nextFrame(loop);
-
-            return function stop() {
-                running = false;
-                window.removeEventListener('resize', resize);
-            };
-        }
-
-        // Промаргивание: несколько раз чередуем "видимое" и "скрытое" состояние
-        // со случайным интервалом, как будто элемент не хочет прогрузиться,
-        // и только потом оставляем его на экране насовсем.
-        async function flickerToggle(showFn, hideFn, cycles, minDelay, maxDelay) {
-            for (let i = 0; i < cycles; i++) {
-                showFn();
-                await sleep(minDelay + Math.random() * (maxDelay - minDelay));
-                hideFn();
-                await sleep((minDelay * 0.6) + Math.random() * (maxDelay - minDelay) * 0.6);
-            }
-            showFn();
-        }
-
-        // ==================== ASCII-ЗАСТАВКА ====================
-        async function playIntroSplash() {
-            const splash = document.getElementById('intro-splash');
-            const frame = splash.querySelector('.splash-frame');
-            const kicker = splash.querySelector('.splash-kicker');
-            const matrixCanvas = document.getElementById('intro-matrix-canvas');
-            const art = document.getElementById('splash-ascii');
-            const bits = document.getElementById('splash-bits');
-            const continueHint = document.getElementById('splash-continue');
-
-            const asciiLogo = [
-                " _   __   _____   _____   _   _  _    ____",
-                " | | /  | |  _  | |  _  | | | / || \\  |    |",
-                " | |/   | | | | | | | | | | |/  ||  \\ |_/\\ /",
-                " | | /| | | | | | | | | | |     ||  |  _ < \\",
-                " | |/ | | | | | | | | | | | |\\  ||  / / \\/ |",
-                " |_/  |_|/__| |_|/__| |_| |_| \\_||_/  |____/",
-                " _____      ___       _    _   ____",
-                " | ____|    /   \\     | \\__/ | |  __|",
-                "| |       /     \\    |      | | |__",
-                " | |  _   /  /_\\  \\   | |\\/| | |  __|",
-                " | |_| | /  _____  \\  | |  | | | |___",
-                "  |_____//__/     \\__\\ |_|  |_| |_____|"
-            ].join("\n");
-
-            const binary = "01001001010100100100";
-
-            // Массив строк не меняем — просто делим его на две смысловые части:
-            // первые 6 строк это "ИЛЛЮЗ", последние 6 — "ГЕЙМ".
-            const illuzLines = asciiLogo.split("\n").slice(0, 6);
-            const gameLines = asciiLogo.split("\n").slice(6, 12);
-            const illuzPart = illuzLines.join("\n");
-            const gamePart = gameLines.join("\n");
-
-            // "Пустые" версии — те же строки, но из пробелов той же длины.
-            // Место под них уже зарезервировано, поэтому верстка не дёргается,
-            // хотя текста на экране как бы нет.
-            const blankLines = (lines) => lines.map(l => " ".repeat(l.length)).join("\n");
-            const illuzBlank = blankLines(illuzLines);
-            const gameBlank = blankLines(gameLines);
-
-            // --- Начальное состояние: виден только шум, всё остальное скрыто ---
-            const stopMatrix = startMatrixNoise(matrixCanvas);
-            frame.style.opacity = '0';       // рамочка целиком (фон + border + outline + тень)
-            kicker.style.opacity = '0';
-            art.textContent = illuzBlank + "\n" + gameBlank; // высота уже зарезервирована
-            bits.textContent = '';
-
-            // --- Фаза 1: чистый шум загрузки интерфейса ---
-            await sleep(1300);
-
-            // --- Фаза 2: промаргивает рамочка целиком — фон, обе рамки (border+outline)
-            // и свечение появляются вместе одним морганием, а не по отдельности ---
-            await flickerToggle(
-                () => { frame.style.opacity = '1'; },
-                () => { frame.style.opacity = '0'; },
-                6, 45, 150
-            );
-            await sleep(120);
-
-            // --- Фаза 3: промаргивает заголовок "ЗАПУСК ИЛЛЮЗGAME" ---
-            await flickerToggle(
-                () => { kicker.style.opacity = '1'; },
-                () => { kicker.style.opacity = '0'; },
-                6, 45, 150
-            );
-
-            // --- Фаза 4: промаргивает ИЛЛЮЗ, затем ГЕЙМ (как и раньше) ---
-            await flickerToggle(
-                () => { art.textContent = illuzPart + "\n" + gameBlank; },
-                () => { art.textContent = illuzBlank + "\n" + gameBlank; },
-                6, 45, 150
-            );
-            await sleep(180);
-            await flickerToggle(
-                () => { art.textContent = illuzPart + "\n" + gamePart; },
-                () => { art.textContent = illuzPart + "\n" + gameBlank; },
-                6, 45, 150
-            );
-
-            // ВТОРАЯ ПОЛОВИНА ПРОГРУЖЕНА — теперь плавно гасим матричный шум
-            matrixCanvas.style.transition = 'opacity 1000ms ease';
-            matrixCanvas.style.opacity = '0';
-            stopMatrix(); // Останавливаем рендер в фоне
-
-            // Бинарная строка появляется после того, как обе части прогрузились.
-            bits.textContent = binary;
-
-            // --- Ждём действия игрока: клавиша, клик или тап — и сразу входим в игру,
-            // чтобы не резать анимацию по таймеру и не заставлять ждать зря. ---
-            continueHint.classList.add('visible');
-            await new Promise(resolve => {
-                function proceed() {
-                    window.removeEventListener('keydown', proceed);
-                    window.removeEventListener('mousedown', proceed);
-                    window.removeEventListener('touchstart', proceed);
-                    resolve();
-                }
-                window.addEventListener('keydown', proceed, { once: true });
-                window.addEventListener('mousedown', proceed, { once: true });
-                window.addEventListener('touchstart', proceed, { once: true });
-            });
-
-            splash.classList.add('fade-out');
-            matrixCanvas.style.transition = 'opacity 450ms ease';
-            matrixCanvas.style.opacity = '0';
-        
-            await new Promise(resolve => setTimeout(resolve, 450));
-            splash.remove();
-            stopMatrix(); // Останавливаем рендер, чтобы не жрал ресурсы в фоне
         }
 
         // ==================== ЗАПУСК ИГРЫ ====================
@@ -1973,35 +1615,43 @@
                 }
             });
 
+            aiSayColor = 'color-lime';   // на случай, если цвет реплик остался от кат-сцены выхода
+            let reuseScheme = null;      // гамма, которую нужно подтянуть без вопроса (после ошибки сохранения)
+            let askScheme = false;       // true — игрок выбрал «Новая игра»: гамму предлагаем выбрать заново
+
             // Проверка сохранения
             if (loadGame()) {
-                //cls();
                 print(`💾 Найдено сохранение: ${gameState.consciousness_id}`, 'color-green');
+                await aiSay('Обнаружено сохранение, продолжайте наслаждаться партией в иллюзорности с последнего момента или начните путь в иллюзорностях с нуля, прежнее сохранение будет стерто.');
 
-                const idx = await choiceInput('Что делаем?', ['Продолжить', 'Новая игра']);
+                const idx = await choiceInput('', ['Продолжить', 'Новая игра'], { greenIndex: 0 });
 
                 if (idx === 1) {
+                    // Новая игра: сохранение стирается, гамма выбирается заново
                     deleteSave();
-                    gameState = {
-                        consciousness_id: "", is_engineer: false, avatar_name: "", country: "",
-                        city: "", location: "", settlement_type: "", party_number: 0, party_count: 0,
-                        scenario: ["", "", ""], darkness: 50, light: 50, illusion_level: 5000,
-                        party_direction: "neutral", stats: { intellect: 10, morality: 10, emotions: 10, 
-                        awareness: 0, violations: 0 }, start_stats: {}, inventory: [], visited_countries: new Set(), visited_cities: new Set(),
-                        visited_locations: new Set(), rebirth_count: 0, death_count: 0, age: 0, alive: true,
-                        in_purgatory: false, fatigueCount: 0, workUnlockedNotificationShown: false, 
-                        workHighlightActive: false,workHighlightUses: 0, kz_verdict: "", history: [], partyMoments: [], color_scheme: "", 
-                        achievements: JSON.parse(JSON.stringify(DEFAULT_ACHIEVEMENTS))
-                    };
+                    gameState = freshGameState();
+                    askScheme = true;
                 } else if (idx === null) {
-                    //cls();
                     print('До встречи.', 'color-gray');
                     return;
+                } else if (gameState.exited_illusion) {
+                    // Сохранение сделано перед кат-сценой выхода — применить его нельзя
+                    reuseScheme = gameState.color_scheme || loadColorScheme();
+                    deleteSave();
+                    gameState = freshGameState();
+                    print('');
+                    await aiSay('Извините, произошла ошибка, ваше сохранение было утеряно, Персонал Корабля Земля решит эту проблему, запускаю новую регистрацию.');
+                    print('');
+                    await sleep(800);
                 }
             }
 
             if (!gameState.consciousness_id) {
-                gameState.color_scheme = await chooseColorScheme();
+                // Гамма вне стираемых данных: после ошибки сохранения и при пустом сохранении берём прежнюю,
+                // спрашиваем только при первом запуске и после «Новая игра».
+                const scheme = reuseScheme || (askScheme ? null : loadColorScheme());
+                gameState.color_scheme = scheme || await chooseColorScheme();
+                storeColorScheme(gameState.color_scheme);
                 print('');
                 await sleep(500);
                 await registrationScene();
@@ -2014,13 +1664,20 @@
                 print(`Осознанность: ${gameState.stats.awareness} | Нарушения: ${gameState.stats.violations}`, 'color-cyan');
                 print('');
                 
-                gameState.alive = true; 
+                gameState.alive = true;
                 gameState.in_purgatory = false;
                 currentScene = 'main';
-                
-                showHUD();
-                inputArea.style.display = 'flex';
-                commandInput.focus();
+
+                if (gameState.tutorial_active) {
+                    // Вышли посреди обучения: аватар возвращается к рождению,
+                    // обучение начинается заново (шаг обучения не сохраняется)
+                    resetAvatarToBirth();
+                    await startTutorial();
+                } else {
+                    showHUD();
+                    inputArea.style.display = 'flex';
+                    commandInput.focus();
+                }
             }
             }
 
