@@ -183,6 +183,7 @@
         }
 
         async function checkRandomDeath() {
+            if (gameState.tutorial_active) return false;   // на время обучения внезапная смерть отключена
             if (Math.random() < 0.01) { // 1% шанс
                 gameState.alive = false;
                 gameState.death_count += 1;
@@ -351,6 +352,10 @@
             showHUD();
             print('');
 
+            if (gameState.tutorial_active) {
+                await finishTutorial();
+            }
+
             const isRandomDead = await checkRandomDeath();
             if (isRandomDead) return;
             // Если перешагнули 76.5, проверяем на случайную смерть
@@ -384,10 +389,13 @@
 
             gameState.stats.emotions = Math.min(15, gameState.stats.emotions + 1);
             const sleepAgeBefore = advanceAge();
+            
             gameState.history.push(
                 `Возраст ${formatAge(sleepAgeBefore)}–${formatAge(gameState.age)}: Сон`
             );
-            
+            const isRandomDead = await checkRandomDeath();
+            if (isRandomDead) return;
+
             const isDead = await checkPostLimitDeath();
             if (isDead) return;
 
@@ -428,6 +436,13 @@
             // Сводка мрака и света
             printDarknessLightSummary();
             print('');
+
+        if (isFirstParty()) {
+                await aiSay(PURGATORY_FIRST_PARTY_TEXT.partiesNote);
+                print('');
+                await aiSay(PURGATORY_FIRST_PARTY_TEXT.exitNote);
+                print('');
+            }
 
             // Обновление баланса
         if (!isFirstParty()) {

@@ -699,4 +699,56 @@
         #purgatory-cmd-bar { padding: 6px; }
         #purgatory-cmd-bar button { padding: 8px 12px; }
     }
+    @keyframes flashRed {
+    0% { background-color: rgb(255, 0, 0); box-shadow: inset 0 0 10px rgba(255, 107, 107, 0.8) }
+    100% { background-color: transparent; box-shadow: none; }
+    }
+
+    .error-flash {
+        animation: flashRed 1s ease-out forwards;
+        border-radius: 4px;
+        /* Убедимся, что анимация работает поверх существующего фона */
+        position: relative;
+        z-index: 10;
+    }
     
+    /* Стили для нового формата вывода ИИ (имя над текстом) */
+    .ai-name {
+        font-weight: bold;
+        color: #00ff22; /* Цвет твоего ИИ (лаймовый/циан) */
+        margin-top: 3px;
+        margin-bottom: 2px;
+    }
+    
+    /* Окно диалога обучения */
+    /* Закреплённая область обучающих реплик */
+    /* Окно диалога обучения */
+    #tutorial-dialog-box {
+        width: 100%;
+        background: rgba(5, 3, 11, 0.95);
+        border-top: 1px dashed #63e6be;
+        border-bottom: 1px solid #333;
+        padding: 12px 15px;
+        font-family: 'Arial', monospace;
+        font-size: 16px;
+        color: #e0e0e0;
+        line-height: 1.4;
+        box-sizing: border-box;
+        flex-shrink: 0;
+        z-index: 10;
+    }
+    
+    #tutorial-dialog-box .ai-name {
+        color: #63e6be;
+        font-weight: bold;
+        margin-bottom: 5px;
+    }
+    
+    #tutorial-dialog-continue {
+        color: #94d82d;
+        font-size: 14px;
+        margin-top: 10px;
+        animation: tutorialPulse 1.6s ease-in-out infinite;
+        cursor: pointer;
+        text-align: center;
+    }

@@ -286,22 +286,27 @@
             output.scrollTop = output.scrollHeight;
         }
 
-        async function printSlow(text, delay = 25, className = '') {
+        async function printSlow(text, delay = 25, className = '', targetElement = null) {
             return new Promise(resolve => {
-                const div = document.createElement('div');
-                div.className = className;
-                output.appendChild(div);
+                let div;
+                if (targetElement) {
+                    div = targetElement;
+                    div.textContent = ''; // Очищаем окно диалога
+                } else {
+                    div = document.createElement('div');
+                    div.className = className;
+                    output.appendChild(div);
+                }
 
-                // Количество напечатанных символов считаем по прошедшему времени, поэтому
-                // скорость печати не зависит от того, как часто браузер будит таймер на фоне.
                 const start = performance.now();
                 let shown = 0;
+                
                 function type() {
                     const target = Math.min(text.length, Math.floor((performance.now() - start) / delay) + 1);
                     if (target > shown) {
                         shown = target;
                         div.textContent = text.slice(0, shown);
-                        output.scrollTop = output.scrollHeight;
+                        if (!targetElement) output.scrollTop = output.scrollHeight; // Скроллим только основной чат
                     }
                     if (shown < text.length) {
                         typingTimeout = bgTimeout(type, delay);
@@ -336,9 +341,17 @@
         function divider() {
             printHTML('<div class="divider-line"></div>');        
         }
-
-        function aiSay(text, delay = 20) {
+        function aiSay(text, delay = 20, targetElement = null) {
+            if (targetElement) {
+                // Печатаем ТОЛЬКО текст, так как имя уже есть в HTML
+                return printSlow(text, delay, aiSayColor, targetElement);
+            }
+            // Старое поведение для основного чата
             return printSlow(`◈ ИИ Корабля Земля: ${text}`, delay, aiSayColor);
+        }
+        function tutorialAiSay(text, delay = 20) {
+            printHTML(`<div class="ai-name">◈ ИИ Корабля Земля:</div>`);
+            return printSlow(text, delay, aiSayColor);
         }
 
         function showSprite(type) {
@@ -1193,6 +1206,7 @@
 
         async function checkAgeMilestones() {
             if (gameState.age < 16) return;
+            if (gameState.tutorial_active) return;
         
             // Однократное уведомление об открытии работы
             if (!gameState.workUnlockedNotificationShown) {
@@ -1205,12 +1219,6 @@
                 await aiSay(TUTORIAL_TEXT.age16);
         
                 print('');
-            }
-        
-            // Если игрок проходит первое обучение — завершаем его
-            // непосредственно при достижении 16 лет
-            if (gameState.tutorial_active) {
-                await finishTutorial();
             }
         }
         
@@ -1558,9 +1566,9 @@
                             print('Вы должны прожить до 16 лет для открытия команды', 'color-red');
                             await sleep(1000);
                         } else {
-                            gameState.workHighlightActive = false; // Убираем выделение при использовании
+                            gameState.workHighlightActive = false;
                             await work();
-                        }
+                            }
                         break;
                     case 'sleep':
                         await sleepFunc();
@@ -1592,7 +1600,7 @@
                 isBusy = false;
                 commandInput.value = '';
                 if (currentScene === 'main' && gameState.alive && !gameState.in_purgatory) {
-                    inputArea.style.display = 'flex';
+                    showInputLine();
                     commandInput.focus();
                 }
             }
