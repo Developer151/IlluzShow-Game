@@ -1,6 +1,6 @@
 # ИЛЛЮЗGAME
  
-Фанатская текстовая игра по мотивам вселенной [«ИллюзШоу»](https://www.youtube.com/channel/UC7gLox4eWAqhlX2UeJ0TQog), автор вселенной — [**PollmixaN**](https://www.youtube.com/@PollmixaN). Играется в браузере, текущая версия — **0.5.0**.
+Фанатская текстовая игра по мотивам вселенной [«ИллюзШоу»](https://www.youtube.com/channel/UC7gLox4eWAqhlX2UeJ0TQog), автор вселенной — [**PollmixaN**](https://www.youtube.com/@PollmixaN). Играется в браузере, текущая версия — **0.7.0**.
  
 ## О проекте
  
